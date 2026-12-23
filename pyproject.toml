@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jasp-machine-learning"
+version = "0.1.0"
+description = "NEO JASP Machine Learning module (Regression, Classification, Prediction, and Clustering) powered by scikit-learn and the Python NG SDK."
+requires-python = ">=3.12"
+dependencies = [
+    "jasp-sdk",
+    "jasp-graphs",
+    "numpy>=1.26",
+    "polars>=1.0",
+    "pydantic>=2.7",
+    "scipy>=1.13",
+    "scikit-learn>=1.6",
+]
+
+[project.entry-points."jasp.modules"]
+jaspMachineLearningNeo = "jasp_machine_learning:MODULE"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jasp_machine_learning"]

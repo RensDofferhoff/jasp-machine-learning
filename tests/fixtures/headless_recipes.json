@@ -1,0 +1,296 @@
+{
+  "default_dataset": "debug.csv",
+  "analyses": {
+    "mlRegressionBoosting": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "modelOptimization": "manual",
+        "noOfTrees": 25,
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "predictedPerformancePlot": true,
+        "relativeInfluencePlot": true,
+        "saveModel": true
+      }
+    },
+    "mlRegressionDecisionTree": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "modelOptimization": "manual",
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "splitsTable": true,
+        "decisionTreePlot": true
+      }
+    },
+    "mlRegressionKnn": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "modelOptimization": "optimized",
+        "maxNearestNeighbors": 8,
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "errorVsKPlot": true,
+        "weightsPlot": true
+      }
+    },
+    "mlRegressionLinear": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "coefTable": true,
+        "coefTableConfInt": true,
+        "predictedPerformancePlot": true
+      }
+    },
+    "mlRegressionNeuralNetwork": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "layers": [{"nodes": 3}],
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "activationFunctionPlot": true,
+        "networkGraph": true
+      }
+    },
+    "mlRegressionRandomForest": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "modelOptimization": "manual",
+        "noOfTrees": 20,
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "treesVsModelErrorPlot": true,
+        "purityIncreasePlot": true
+      }
+    },
+    "mlRegressionRegularized": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "penalty": "elasticNet",
+        "modelOptimization": "optMin",
+        "setSeed": true,
+        "seed": 1,
+        "coefTable": true,
+        "lambdaEvaluation": true,
+        "variableTrace": true
+      }
+    },
+    "mlRegressionSvm": {
+      "options": {
+        "target": "contNormal",
+        "predictors": ["contGamma", "contExpon", "contcor1"],
+        "modelOptimization": "manual",
+        "cost": 1.0,
+        "setSeed": true,
+        "seed": 1,
+        "validationMeasures": true,
+        "supportVectorsTable": true
+      }
+    },
+    "mlClassificationBoosting": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "noOfTrees": 25,
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "validationMeasures": true,
+        "rocCurve": true
+      }
+    },
+    "mlClassificationDecisionTree": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "splitsTable": true,
+        "decisionTreePlot": true
+      }
+    },
+    "mlClassificationKnn": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "optimized",
+        "maxNearestNeighbors": 8,
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "errorVsKPlot": true,
+        "decisionBoundary": true
+      }
+    },
+    "mlClassificationLda": {
+      "options": {
+        "target": "facFive",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "coefficientsTable": true,
+        "manovaTable": true,
+        "boxTest": true,
+        "multicolTable": true,
+        "multinormalTable": true,
+        "matrixPlot": true
+      }
+    },
+    "mlClassificationLogisticMultinomial": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "coefTable": true,
+        "rocCurve": true
+      }
+    },
+    "mlClassificationNaiveBayes": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "tablePosterior": true,
+        "rocCurve": true
+      }
+    },
+    "mlClassificationNeuralNetwork": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma"],
+        "modelOptimization": "manual",
+        "layers": [{"nodes": 3}],
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "activationFunctionPlot": true,
+        "networkGraph": true
+      }
+    },
+    "mlClassificationRandomForest": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "noOfTrees": 20,
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "validationMeasures": true,
+        "rocCurve": true,
+        "saveModel": true
+      }
+    },
+    "mlClassificationSvm": {
+      "options": {
+        "target": "facGender",
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "cost": 1.0,
+        "setSeed": true,
+        "seed": 1,
+        "confusionTable": true,
+        "supportVectorsTable": true,
+        "rocCurve": true
+      }
+    },
+    "mlPrediction": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"]
+      }
+    },
+    "mlClusteringDensityBased": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "epsilonNeighborhoodSize": 1.5,
+        "minCorePoints": 4,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "kDistancePlot": true
+      }
+    },
+    "mlClusteringFuzzyCMeans": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "manualNumberOfClusters": 3,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "clusterMeanPlot": true
+      }
+    },
+    "mlClusteringHierarchical": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "manualNumberOfClusters": 3,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "dendrogram": true
+      }
+    },
+    "mlClusteringModelBased": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "manualNumberOfClusters": 3,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "tableModelParameters": true
+      }
+    },
+    "mlClusteringKMeans": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "optimized",
+        "maxNumberOfClusters": 5,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "validationMeasures": true,
+        "elbowMethodPlot": true,
+        "tsneClusterPlot": true
+      }
+    },
+    "mlClusteringRandomForest": {
+      "options": {
+        "predictors": ["contNormal", "contGamma", "contExpon"],
+        "modelOptimization": "manual",
+        "manualNumberOfClusters": 3,
+        "numberOfTrees": 40,
+        "setSeed": true,
+        "seed": 1,
+        "tableClusterInformation": true,
+        "featureImportanceTable": true
+      }
+    }
+  }
+}

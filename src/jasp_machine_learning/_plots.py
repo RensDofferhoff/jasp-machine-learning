@@ -1,0 +1,1112 @@
+"""Theme-free Vega-Lite v6 plot builders for NEO JASP Machine Learning."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import altair as alt
+import numpy as np
+import polars as pl
+from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
+from scipy.stats import gaussian_kde
+from sklearn.neighbors import KNeighborsClassifier
+
+alt.data_transformers.disable_max_rows()
+
+
+def plot_data_split(n_train: int, n_val: int, n_test: int) -> alt.Chart:
+    """Horizontal stacked/grouped summary bar of Training / Validation / Test counts."""
+    segments: list[dict[str, Any]] = []
+    total = max(1, n_train + n_val + n_test)
+    if n_train > 0:
+        segments.append({"Split": "Training", "Count": int(n_train), "Proportion": n_train / total, "Order": 0})
+    if n_val > 0:
+        segments.append({"Split": "Validation", "Count": int(n_val), "Proportion": n_val / total, "Order": 1})
+    if n_test > 0:
+        segments.append({"Split": "Test", "Count": int(n_test), "Proportion": n_test / total, "Order": 2})
+
+    df = pl.DataFrame(segments)
+    order = [s["Split"] for s in segments]
+    chart = (
+        alt.Chart(df)
+        .mark_bar(clip=True)
+        .encode(
+            x=alt.X("Count:Q", title="Observations"),
+            y=alt.Y("Split:N", sort=order, title=None),
+            color=alt.Color("Split:N", sort=order, legend=alt.Legend(title="Data Split")),
+            tooltip=[
+                alt.Tooltip("Split:N"),
+                alt.Tooltip("Count:Q", format="d"),
+                alt.Tooltip("Proportion:Q", format=".1%"),
+            ],
+        )
+        .properties(width=380, height=130)
+    )
+    return chart
+
+
+def plot_predicted_vs_observed(
+    obs: np.ndarray,
+    pred: np.ndarray,
+    *,
+    row_ids: list[int] | None = None,
+    target_name: str = "Target",
+) -> alt.LayerChart:
+    """Observed vs. Predicted scatter plot with 45-degree identity reference line."""
+    obs_a = np.asarray(obs, dtype=np.float64).ravel()
+    pred_a = np.asarray(pred, dtype=np.float64).ravel()
+    valid = np.isfinite(obs_a) & np.isfinite(pred_a)
+    obs_v = obs_a[valid]
+    pred_v = pred_a[valid]
+
+    data_dict: dict[str, Any] = {
+        "Observed": obs_v.tolist(),
+        "Predicted": pred_v.tolist(),
+    }
+    if row_ids is not None and len(row_ids) == obs_a.size:
+        data_dict["_row_id"] = [int(row_ids[i]) for i in np.flatnonzero(valid)]
+    df = pl.DataFrame(data_dict)
+
+    lo = float(min(np.min(obs_v), np.min(pred_v))) if obs_v.size else 0.0
+    hi = float(max(np.max(obs_v), np.max(pred_v))) if obs_v.size else 1.0
+    if hi <= lo:
+        hi = lo + 1.0
+    pad = 0.04 * (hi - lo)
+    ref_df = pl.DataFrame({"Observed": [lo - pad, hi + pad], "Predicted": [lo - pad, hi + pad]})
+
+    x_title = f"Observed {target_name}"
+    y_title = f"Predicted {target_name}"
+
+    pts = (
+        alt.Chart(df)
+        .mark_circle(size=48, opacity=0.75, clip=True)
+        .encode(
+            x=alt.X("Observed:Q", title=x_title, scale=alt.Scale(zero=False)),
+            y=alt.Y("Predicted:Q", title=y_title, scale=alt.Scale(zero=False)),
+            tooltip=[
+                alt.Tooltip("Observed:Q", format=".4f"),
+                alt.Tooltip("Predicted:Q", format=".4f"),
+            ],
+        )
+    )
+    diag = (
+        alt.Chart(ref_df)
+        .mark_line(strokeDash=[5, 4], strokeWidth=1.5, clip=True)
+        .encode(
+            x=alt.X("Observed:Q", title=x_title),
+            y=alt.Y("Predicted:Q", title=y_title),
+        )
+    )
+    return alt.layer(diag, pts).properties(width=400, height=320)
+
+
+def plot_roc_curves(
+    roc_data: dict[str, tuple[np.ndarray, np.ndarray, float]],
+    *,
+    target_name: str = "Class",
+) -> alt.LayerChart:
+    """Multi-class one-vs-rest ROC curves with AUC legend and chance diagonal."""
+    rows: list[dict[str, Any]] = []
+    label_order: list[str] = []
+    for cname, (fpr, tpr, auc_val) in roc_data.items():
+        lbl = f"{cname} (AUC = {auc_val:.3f})"
+        label_order.append(lbl)
+        for idx, (x, y) in enumerate(zip(fpr, tpr)):
+            rows.append({"FPR": float(x), "TPR": float(y), "Series": lbl, "Order": idx})
+
+    df = pl.DataFrame(rows)
+    diag_df = pl.DataFrame({"FPR": [0.0, 1.0], "TPR": [0.0, 1.0]})
+
+    diag = (
+        alt.Chart(diag_df)
+        .mark_line(strokeDash=[5, 4], strokeWidth=1.2, opacity=0.6, clip=True)
+        .encode(
+            x=alt.X("FPR:Q", title="False Positive Rate", scale=alt.Scale(domain=[0, 1])),
+            y=alt.Y("TPR:Q", title="True Positive Rate", scale=alt.Scale(domain=[0, 1])),
+        )
+    )
+    curves = (
+        alt.Chart(df)
+        .mark_line(strokeWidth=2.0, clip=True)
+        .encode(
+            x=alt.X("FPR:Q", title="False Positive Rate", scale=alt.Scale(domain=[0, 1])),
+            y=alt.Y("TPR:Q", title="True Positive Rate", scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color(
+                "Series:N",
+                sort=label_order,
+                legend=alt.Legend(title=target_name),
+            ),
+            order=alt.Order("Order:Q"),
+            tooltip=[
+                alt.Tooltip("Series:N", title="Class"),
+                alt.Tooltip("FPR:Q", format=".3f"),
+                alt.Tooltip("TPR:Q", format=".3f"),
+            ],
+        )
+    )
+    return (
+        alt.layer(diag, curves)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+        .properties(width=420, height=340)
+    )
+
+
+def plot_andrews_curves(
+    X: np.ndarray,
+    y_labels: list[str],
+    *,
+    class_levels: list[str],
+    target_name: str = "Class",
+    max_obs: int = 120,
+) -> alt.Chart:
+    """Andrews Fourier curve plot on standardized test observations."""
+    n, p = X.shape
+    idx = np.arange(n)
+    if n > max_obs:
+        step = max(1, n // max_obs)
+        idx = idx[::step][:max_obs]
+
+    t_grid = np.linspace(-np.pi, np.pi, 65)
+    # Build Fourier basis matrix: shape (p, len(t_grid))
+    basis = np.zeros((p, t_grid.size), dtype=np.float64)
+    if p >= 1:
+        basis[0, :] = 1.0 / np.sqrt(2.0)
+    for j in range(1, p):
+        freq = (j + 1) // 2
+        if j % 2 == 1:
+            basis[j, :] = np.sin(freq * t_grid)
+        else:
+            basis[j, :] = np.cos(freq * t_grid)
+
+    X_sub = np.nan_to_num(X[idx], nan=0.0)
+    curves = X_sub @ basis  # (m, 65)
+
+    rows: list[dict[str, Any]] = []
+    for k_i, obs_i in enumerate(idx):
+        cls = y_labels[int(obs_i)]
+        for t_j, tv in enumerate(t_grid):
+            rows.append(
+                {
+                    "t": float(tv),
+                    "f_t": float(curves[k_i, t_j]),
+                    "Class": cls,
+                    "ObsId": int(obs_i),
+                }
+            )
+    df = pl.DataFrame(rows)
+    return (
+        alt.Chart(df)
+        .mark_line(opacity=0.45, strokeWidth=1.1, clip=True)
+        .encode(
+            x=alt.X("t:Q", title="t", scale=alt.Scale(domain=[-float(np.pi), float(np.pi)])),
+            y=alt.Y("f_t:Q", title="f(t)"),
+            color=alt.Color("Class:N", sort=class_levels, legend=alt.Legend(title=target_name)),
+            detail=alt.Detail("ObsId:N"),
+        )
+        .properties(width=420, height=300)
+    )
+
+
+def plot_decision_boundary(
+    X_train_2d: np.ndarray,
+    y_train: np.ndarray,
+    X_all_2d: np.ndarray,
+    y_all: np.ndarray,
+    *,
+    class_levels: list[str],
+    x_title: str,
+    y_title: str,
+    target_name: str,
+    fit_2d_fn: Callable[[np.ndarray, np.ndarray], Any] | None = None,
+    show_points: bool = True,
+    show_legend: bool = True,
+    row_ids: list[int] | None = None,
+    grid_res: int = 36,
+) -> alt.LayerChart:
+    """2D decision boundary region map with optional observation scatter overlay."""
+    x_min, x_max = float(np.min(X_all_2d[:, 0])), float(np.max(X_all_2d[:, 0]))
+    y_min, y_max = float(np.min(X_all_2d[:, 1])), float(np.max(X_all_2d[:, 1]))
+    dx = max(1e-6, (x_max - x_min) * 0.08)
+    dy = max(1e-6, (y_max - y_min) * 0.08)
+    xs = np.linspace(x_min - dx, x_max + dx, grid_res)
+    ys = np.linspace(y_min - dy, y_max + dy, grid_res)
+    xx, yy = np.meshgrid(xs, ys)
+    grid = np.column_stack([xx.ravel(), yy.ravel()])
+
+    # Fit 2D classifier on standardized 2D coords
+    mu = np.mean(X_train_2d, axis=0)
+    sd = np.std(X_train_2d, axis=0, ddof=1)
+    sd = np.where(sd > 1e-12, sd, 1.0)
+    X_tr_s = (X_train_2d - mu) / sd
+    grid_s = (grid - mu) / sd
+
+    try:
+        if fit_2d_fn is not None:
+            clf = fit_2d_fn(X_tr_s, y_train)
+        else:
+            k_nn = max(1, min(5, X_tr_s.shape[0] // 3))
+            clf = KNeighborsClassifier(n_neighbors=k_nn).fit(X_tr_s, y_train)
+        pred_g = np.asarray(clf.predict(grid_s), dtype=np.int64).ravel()
+    except Exception:
+        k_nn = max(1, min(5, X_tr_s.shape[0] // 3))
+        clf = KNeighborsClassifier(n_neighbors=k_nn).fit(X_tr_s, y_train)
+        pred_g = np.asarray(clf.predict(grid_s), dtype=np.int64).ravel()
+
+    half_x = (xs[1] - xs[0]) * 0.52 if xs.size > 1 else 0.1
+    half_y = (ys[1] - ys[0]) * 0.52 if ys.size > 1 else 0.1
+    grid_df = pl.DataFrame(
+        {
+            "x1": (grid[:, 0] - half_x).tolist(),
+            "x2": (grid[:, 0] + half_x).tolist(),
+            "y1": (grid[:, 1] - half_y).tolist(),
+            "y2": (grid[:, 1] + half_y).tolist(),
+            "Class": [class_levels[int(c)] if 0 <= int(c) < len(class_levels) else str(c) for c in pred_g],
+        }
+    )
+
+    color_enc = alt.Color(
+        "Class:N",
+        sort=class_levels,
+        legend=alt.Legend(title=target_name) if show_legend else None,
+    )
+
+    bg_layer = (
+        alt.Chart(grid_df)
+        .mark_rect(opacity=0.28, clip=True)
+        .encode(
+            x=alt.X("x1:Q", title=x_title, scale=alt.Scale(domain=[x_min - dx, x_max + dx], nice=False)),
+            x2=alt.X2("x2:Q"),
+            y=alt.Y("y1:Q", title=y_title, scale=alt.Scale(domain=[y_min - dy, y_max + dy], nice=False)),
+            y2=alt.Y2("y2:Q"),
+            color=color_enc,
+        )
+    )
+
+    layers: list[alt.Chart] = [bg_layer]
+    if show_points:
+        pt_dict: dict[str, Any] = {
+            "x": X_all_2d[:, 0].tolist(),
+            "y": X_all_2d[:, 1].tolist(),
+            "Class": [class_levels[int(c)] for c in y_all],
+        }
+        if row_ids is not None and len(row_ids) == X_all_2d.shape[0]:
+            pt_dict["_row_id"] = row_ids
+        pt_df = pl.DataFrame(pt_dict)
+        pts_layer = (
+            alt.Chart(pt_df)
+            .mark_circle(size=44, opacity=0.9, stroke="white", strokeWidth=0.6, clip=True)
+            .encode(
+                x=alt.X("x:Q", title=x_title, scale=alt.Scale(domain=[x_min - dx, x_max + dx], nice=False)),
+                y=alt.Y("y:Q", title=y_title, scale=alt.Scale(domain=[y_min - dy, y_max + dy], nice=False)),
+                color=color_enc,
+                tooltip=[
+                    alt.Tooltip("Class:N", title=target_name),
+                    alt.Tooltip("x:Q", title=x_title, format=".3f"),
+                    alt.Tooltip("y:Q", title=y_title, format=".3f"),
+                ],
+            )
+        )
+        layers.append(pts_layer)
+
+    return (
+        alt.layer(*layers)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+        .properties(width=420, height=340)
+    )
+
+
+def plot_line_curve(
+    series_map: dict[str, tuple[list[float] | np.ndarray, list[float] | np.ndarray]],
+    *,
+    x_title: str,
+    y_title: str,
+    legend_title: str = "Series",
+    show_legend: bool = True,
+    show_points: bool = False,
+    optimal_x: float | None = None,
+    optimal_label: str | None = None,
+    log_x: bool = False,
+    width: int = 420,
+    height: int = 300,
+) -> alt.LayerChart | alt.Chart:
+    """Versatile single- or multi-series line chart with optional optimal vertical marker."""
+    rows: list[dict[str, Any]] = []
+    series_order = list(series_map.keys())
+    for sname, (xs, ys) in series_map.items():
+        for idx, (xv, yv) in enumerate(zip(xs, ys)):
+            xf = float(xv)
+            yf = float(yv)
+            if np.isfinite(xf) and np.isfinite(yf):
+                rows.append({"x": xf, "y": yf, "Series": sname, "Order": idx})
+
+    if not rows:
+        rows = [{"x": 0.0, "y": 0.0, "Series": series_order[0] if series_order else "Value", "Order": 0}]
+
+    df = pl.DataFrame(rows)
+    x_scale = alt.Scale(type="log") if log_x else alt.Scale(zero=False)
+    multi = len(series_order) > 1
+
+    enc: dict[str, Any] = {
+        "x": alt.X("x:Q", title=x_title, scale=x_scale),
+        "y": alt.Y("y:Q", title=y_title, scale=alt.Scale(zero=False)),
+        "order": alt.Order("Order:Q"),
+        "tooltip": [
+            alt.Tooltip("Series:N", title=legend_title),
+            alt.Tooltip("x:Q", title=x_title, format=".4g"),
+            alt.Tooltip("y:Q", title=y_title, format=".4g"),
+        ],
+    }
+    if multi:
+        enc["color"] = alt.Color(
+            "Series:N",
+            sort=series_order,
+            legend=alt.Legend(title=legend_title) if show_legend else None,
+        )
+
+    line_chart = alt.Chart(df).mark_line(strokeWidth=2.0, point=show_points, clip=True).encode(**enc)
+    layers: list[alt.Chart] = [line_chart]
+
+    if optimal_x is not None and np.isfinite(optimal_x):
+        rule_df = pl.DataFrame({"opt_x": [float(optimal_x)], "label": [optimal_label or f"Optimal = {optimal_x:.4g}"]})
+        rule = (
+            alt.Chart(rule_df)
+            .mark_rule(strokeDash=[5, 4], strokeWidth=1.5, clip=True)
+            .encode(
+                x=alt.X("opt_x:Q", title=x_title, scale=x_scale),
+                tooltip=[alt.Tooltip("label:N", title="Selected")],
+            )
+        )
+        layers.append(rule)
+
+    if len(layers) == 1:
+        return line_chart.properties(width=width, height=height)
+    out = alt.layer(*layers)
+    if multi:
+        out = out.resolve_scale(color="shared").resolve_legend(color="shared")
+    return out.properties(width=width, height=height)
+
+
+def plot_bar_importance(
+    labels: list[str],
+    values: list[float] | np.ndarray,
+    *,
+    x_title: str,
+    y_title: str = "Feature",
+    width: int = 420,
+) -> alt.Chart:
+    """Horizontal sorted bar chart for feature importance / relative influence / node purity."""
+    pairs = [(str(l), float(v)) for l, v in zip(labels, values) if np.isfinite(float(v))]
+    pairs.sort(key=lambda t: -t[1])
+    if not pairs:
+        pairs = [("None", 0.0)]
+    order = [p[0] for p in pairs]
+    df = pl.DataFrame({"Feature": order, "Value": [p[1] for p in pairs]})
+    height = max(160, min(520, 26 * len(pairs) + 60))
+    return (
+        alt.Chart(df)
+        .mark_bar(clip=True)
+        .encode(
+            x=alt.X("Value:Q", title=x_title),
+            y=alt.Y("Feature:N", sort=order, title=y_title),
+            tooltip=[
+                alt.Tooltip("Feature:N", title=y_title),
+                alt.Tooltip("Value:Q", title=x_title, format=".4f"),
+            ],
+        )
+        .properties(width=width, height=height)
+    )
+
+
+def plot_decision_tree(
+    tree_estimator: Any,
+    feature_names: list[str],
+    *,
+    class_levels: list[str] | None = None,
+    max_display_depth: int = 5,
+) -> alt.LayerChart:
+    """Clean hierarchical node-link Vega-Lite v6 visualization of an sklearn DecisionTree."""
+    tree = tree_estimator.tree_
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+
+    leaf_counter = [0]
+
+    def _layout(node_id: int, depth: int) -> float:
+        left = int(tree.children_left[node_id])
+        right = int(tree.children_right[node_id])
+        is_leaf = left == right or depth >= max_display_depth
+        if is_leaf:
+            x = float(leaf_counter[0])
+            leaf_counter[0] += 1
+        else:
+            x_l = _layout(left, depth + 1)
+            x_r = _layout(right, depth + 1)
+            x = 0.5 * (x_l + x_r)
+            edges.append({"x": x, "y": float(depth), "x2": x_l, "y2": float(depth + 1), "branch": "Yes"})
+            edges.append({"x": x, "y": float(depth), "x2": x_r, "y2": float(depth + 1), "branch": "No"})
+
+        n_samples = int(tree.n_node_samples[node_id])
+        if is_leaf:
+            vals = tree.value[node_id].ravel()
+            if class_levels:
+                pred_c = class_levels[int(np.argmax(vals))] if int(np.argmax(vals)) < len(class_levels) else str(int(np.argmax(vals)))
+                lbl = f"{pred_c} (n={n_samples})"
+            else:
+                lbl = f"{float(vals[0]):.2f} (n={n_samples})"
+            kind = "Leaf"
+        else:
+            f_idx = int(tree.feature[node_id])
+            fname = feature_names[f_idx] if 0 <= f_idx < len(feature_names) else f"X{f_idx}"
+            thr = float(tree.threshold[node_id])
+            lbl = f"{fname} ≤ {thr:.2f}"
+            kind = "Split"
+
+        nodes.append({"x": x, "y": float(depth), "label": lbl, "kind": kind, "n": n_samples})
+        return x
+
+    _layout(0, 0)
+    max_depth = max((n["y"] for n in nodes), default=1.0)
+    max_x = max((n["x"] for n in nodes), default=1.0)
+
+    node_df = pl.DataFrame(nodes)
+    layers: list[alt.Chart] = []
+
+    if edges:
+        edge_df = pl.DataFrame(edges)
+        edge_layer = (
+            alt.Chart(edge_df)
+            .mark_rule(strokeWidth=1.5, opacity=0.7, clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
+                y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
+                x2=alt.X2("x2:Q"),
+                y2=alt.Y2("y2:Q"),
+            )
+        )
+        layers.append(edge_layer)
+
+    pts_layer = (
+        alt.Chart(node_df)
+        .mark_circle(size=180, clip=True)
+        .encode(
+            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
+            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
+            color=alt.Color("kind:N", legend=alt.Legend(title="Node")),
+            tooltip=[
+                alt.Tooltip("label:N", title="Rule / Prediction"),
+                alt.Tooltip("n:Q", title="Samples", format="d"),
+            ],
+        )
+    )
+    text_layer = (
+        alt.Chart(node_df)
+        .mark_text(dy=-12, fontSize=10, clip=True)
+        .encode(
+            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
+            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
+            text=alt.Text("label:N"),
+        )
+    )
+    layers.extend([pts_layer, text_layer])
+    return (
+        alt.layer(*layers)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+        .properties(width=max(420, min(720, int(90 * (max_x + 1)))), height=max(260, int(75 * (max_depth + 1))))
+    )
+
+
+def plot_neural_network(
+    coefs: list[np.ndarray],
+    input_names: list[str],
+    output_names: list[str],
+    *,
+    max_nodes_per_layer: int = 12,
+) -> alt.LayerChart:
+    """Clean layered node-link diagram of MLP weights."""
+    layer_sizes = [coefs[0].shape[0]] + [w.shape[1] for w in coefs]
+    n_layers = len(layer_sizes)
+
+    node_rows: list[dict[str, Any]] = []
+    pos_map: dict[tuple[int, int], tuple[float, float]] = {}
+
+    for l_idx, sz in enumerate(layer_sizes):
+        shown = min(sz, max_nodes_per_layer)
+        ys = np.linspace(-1.0, 1.0, shown) if shown > 1 else np.array([0.0])
+        if l_idx == 0:
+            l_kind = "Input"
+        elif l_idx == n_layers - 1:
+            l_kind = "Output"
+        else:
+            l_kind = f"Hidden {l_idx}"
+        for n_i in range(shown):
+            x_v = float(l_idx)
+            y_v = float(ys[n_i])
+            pos_map[(l_idx, n_i)] = (x_v, y_v)
+            if l_idx == 0 and n_i < len(input_names):
+                lbl = input_names[n_i]
+            elif l_idx == n_layers - 1 and n_i < len(output_names):
+                lbl = output_names[n_i]
+            else:
+                lbl = f"H{l_idx}.{n_i + 1}"
+            node_rows.append({"x": x_v, "y": y_v, "label": lbl, "Layer": l_kind})
+
+    edge_rows: list[dict[str, Any]] = []
+    for l_idx, W in enumerate(coefs):
+        s_in = min(W.shape[0], max_nodes_per_layer)
+        s_out = min(W.shape[1], max_nodes_per_layer)
+        max_abs = float(np.max(np.abs(W[:s_in, :s_out]))) if W.size else 1.0
+        max_abs = max(max_abs, 1e-6)
+        for i in range(s_in):
+            x1, y1 = pos_map[(l_idx, i)]
+            for j in range(s_out):
+                x2, y2 = pos_map[(l_idx + 1, j)]
+                w = float(W[i, j])
+                edge_rows.append(
+                    {
+                        "x": x1,
+                        "y": y1,
+                        "x2": x2,
+                        "y2": y2,
+                        "Weight": w,
+                        "AbsWeight": abs(w) / max_abs,
+                        "Sign": "Positive" if w >= 0 else "Negative",
+                    }
+                )
+
+    node_df = pl.DataFrame(node_rows)
+    edge_df = pl.DataFrame(edge_rows) if edge_rows else pl.DataFrame({"x": [0.0], "y": [0.0], "x2": [1.0], "y2": [0.0], "Weight": [0.0], "AbsWeight": [0.1], "Sign": ["Positive"]})
+
+    x_dom = [-0.5, float(n_layers - 1) + 0.5]
+    y_dom = [-1.25, 1.25]
+
+    edge_layer = (
+        alt.Chart(edge_df)
+        .mark_rule(opacity=0.65, clip=True)
+        .encode(
+            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
+            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
+            x2=alt.X2("x2:Q"),
+            y2=alt.Y2("y2:Q"),
+            strokeWidth=alt.StrokeWidth("AbsWeight:Q", scale=alt.Scale(range=[0.5, 3.5]), legend=None),
+            color=alt.Color("Sign:N", legend=alt.Legend(title="Weight Sign")),
+            tooltip=[alt.Tooltip("Weight:Q", format=".4f")],
+        )
+    )
+    node_layer = (
+        alt.Chart(node_df)
+        .mark_circle(size=220, stroke="white", strokeWidth=1.2, clip=True)
+        .encode(
+            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
+            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
+            tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
+        )
+    )
+    text_layer = (
+        alt.Chart(node_df)
+        .mark_text(dy=-14, fontSize=10, clip=True)
+        .encode(
+            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
+            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
+            text=alt.Text("label:N"),
+        )
+    )
+    return alt.layer(edge_layer, node_layer, text_layer).properties(width=460, height=340)
+
+
+# ---------------------------------------------------------------------------
+# Clustering Plots
+# ---------------------------------------------------------------------------
+
+
+def plot_cluster_tsne(
+    coords: np.ndarray,
+    cluster_labels: list[str],
+    *,
+    cluster_order: list[str],
+    row_ids: list[int] | None = None,
+    show_labels: bool = False,
+    show_legend: bool = True,
+) -> alt.LayerChart | alt.Chart:
+    """2D t-SNE scatter plot colored by cluster assignment."""
+    d: dict[str, Any] = {
+        "Dim1": coords[:, 0].tolist(),
+        "Dim2": coords[:, 1].tolist(),
+        "Cluster": cluster_labels,
+        "Case": [str(i + 1) for i in range(coords.shape[0])],
+    }
+    if row_ids is not None and len(row_ids) == coords.shape[0]:
+        d["_row_id"] = row_ids
+    df = pl.DataFrame(d)
+
+    color_enc = alt.Color(
+        "Cluster:N",
+        sort=cluster_order,
+        legend=alt.Legend(title="Cluster") if show_legend else None,
+    )
+    pts = (
+        alt.Chart(df)
+        .mark_circle(size=55, opacity=0.8, clip=True)
+        .encode(
+            x=alt.X("Dim1:Q", title="t-SNE Dimension 1", scale=alt.Scale(zero=False)),
+            y=alt.Y("Dim2:Q", title="t-SNE Dimension 2", scale=alt.Scale(zero=False)),
+            color=color_enc,
+            tooltip=[
+                alt.Tooltip("Case:N"),
+                alt.Tooltip("Cluster:N"),
+                alt.Tooltip("Dim1:Q", format=".3f"),
+                alt.Tooltip("Dim2:Q", format=".3f"),
+            ],
+        )
+    )
+    if not show_labels:
+        return pts.properties(width=420, height=340)
+
+    txt = (
+        alt.Chart(df)
+        .mark_text(dy=-8, fontSize=9, clip=True)
+        .encode(
+            x=alt.X("Dim1:Q", title="t-SNE Dimension 1"),
+            y=alt.Y("Dim2:Q", title="t-SNE Dimension 2"),
+            text=alt.Text("Case:N"),
+        )
+    )
+    return (
+        alt.layer(pts, txt)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+        .properties(width=420, height=340)
+    )
+
+
+def plot_cluster_means(
+    X: np.ndarray,
+    cluster_labels: list[str],
+    feature_names: list[str],
+    *,
+    cluster_order: list[str],
+    bar_plot: bool = False,
+    single_figure: bool = False,
+) -> list[tuple[str, str, alt.Chart | alt.LayerChart | alt.FacetChart]]:
+    """Cluster means (± 1 SE) plot — either one combined figure or one plot per feature."""
+    rows: list[dict[str, Any]] = []
+    cl_arr = np.array(cluster_labels, dtype=object)
+    for f_i, fname in enumerate(feature_names):
+        col = X[:, f_i]
+        for cname in cluster_order:
+            vals = col[cl_arr == cname]
+            if vals.size == 0:
+                continue
+            m = float(np.mean(vals))
+            se = float(np.std(vals, ddof=1) / np.sqrt(vals.size)) if vals.size > 1 else 0.0
+            rows.append(
+                {
+                    "Feature": fname,
+                    "Cluster": cname,
+                    "Mean": m,
+                    "Lo": m - se,
+                    "Hi": m + se,
+                }
+            )
+    df = pl.DataFrame(rows)
+
+    if single_figure:
+        if bar_plot:
+            chart = (
+                alt.Chart(df)
+                .mark_bar(clip=True)
+                .encode(
+                    x=alt.X("Feature:N", sort=feature_names, title="Feature"),
+                    xOffset=alt.XOffset("Cluster:N", sort=cluster_order),
+                    y=alt.Y("Mean:Q", title="Mean"),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+                    tooltip=[
+                        alt.Tooltip("Feature:N"),
+                        alt.Tooltip("Cluster:N"),
+                        alt.Tooltip("Mean:Q", format=".3f"),
+                    ],
+                )
+                .properties(width=max(380, 75 * len(feature_names)), height=300)
+            )
+        else:
+            line = (
+                alt.Chart(df)
+                .mark_line(point=True, strokeWidth=2.0, clip=True)
+                .encode(
+                    x=alt.X("Feature:N", sort=feature_names, title="Feature"),
+                    y=alt.Y("Mean:Q", title="Mean"),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+                    tooltip=[
+                        alt.Tooltip("Feature:N"),
+                        alt.Tooltip("Cluster:N"),
+                        alt.Tooltip("Mean:Q", format=".3f"),
+                    ],
+                )
+            )
+            err = (
+                alt.Chart(df)
+                .mark_rule(strokeWidth=1.2, clip=True)
+                .encode(
+                    x=alt.X("Feature:N", sort=feature_names, title="Feature"),
+                    y=alt.Y("Lo:Q", title="Mean"),
+                    y2=alt.Y2("Hi:Q"),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+                )
+            )
+            chart = (
+                alt.layer(err, line)
+                .resolve_scale(color="shared")
+                .resolve_legend(color="shared")
+                .properties(width=max(380, 75 * len(feature_names)), height=300)
+            )
+        return [("cluster_means", "Cluster Mean Plot", chart)]
+
+    # Separate plot per feature
+    out: list[tuple[str, str, alt.Chart | alt.LayerChart | alt.FacetChart]] = []
+    for f_i, fname in enumerate(feature_names):
+        sub_df = df.filter(pl.col("Feature") == fname)
+        if bar_plot:
+            bar = (
+                alt.Chart(sub_df)
+                .mark_bar(clip=True)
+                .encode(
+                    x=alt.X("Cluster:N", sort=cluster_order, title="Cluster"),
+                    y=alt.Y("Mean:Q", title=fname),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=None),
+                    tooltip=[alt.Tooltip("Cluster:N"), alt.Tooltip("Mean:Q", format=".3f")],
+                )
+            )
+            err = (
+                alt.Chart(sub_df)
+                .mark_rule(strokeWidth=1.5, clip=True)
+                .encode(
+                    x=alt.X("Cluster:N", sort=cluster_order, title="Cluster"),
+                    y=alt.Y("Lo:Q", title=fname),
+                    y2=alt.Y2("Hi:Q"),
+                )
+            )
+            ch: alt.Chart | alt.LayerChart = alt.layer(bar, err).properties(width=340, height=240)
+        else:
+            pt = (
+                alt.Chart(sub_df)
+                .mark_point(filled=True, size=70, clip=True)
+                .encode(
+                    x=alt.X("Cluster:N", sort=cluster_order, title="Cluster"),
+                    y=alt.Y("Mean:Q", title=fname, scale=alt.Scale(zero=False)),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=None),
+                    tooltip=[alt.Tooltip("Cluster:N"), alt.Tooltip("Mean:Q", format=".3f")],
+                )
+            )
+            err = (
+                alt.Chart(sub_df)
+                .mark_rule(strokeWidth=1.5, clip=True)
+                .encode(
+                    x=alt.X("Cluster:N", sort=cluster_order, title="Cluster"),
+                    y=alt.Y("Lo:Q", title=fname),
+                    y2=alt.Y2("Hi:Q"),
+                    color=alt.Color("Cluster:N", sort=cluster_order, legend=None),
+                )
+            )
+            ch = (
+                alt.layer(err, pt)
+                .resolve_scale(color="shared")
+                .resolve_legend(color="shared")
+                .properties(width=340, height=240)
+            )
+        out.append((f"cluster_means_{f_i}", f"Cluster Mean Plot — {fname}", ch))
+    return out
+
+
+def plot_cluster_densities(
+    X: np.ndarray,
+    cluster_labels: list[str],
+    feature_names: list[str],
+    *,
+    cluster_order: list[str],
+    single_figure: bool = False,
+) -> list[tuple[str, str, alt.Chart | alt.LayerChart | alt.FacetChart]]:
+    """Cluster KDE density plots per feature (either faceted single figure or per-feature)."""
+    cl_arr = np.array(cluster_labels, dtype=object)
+    all_rows: list[dict[str, Any]] = []
+
+    for f_i, fname in enumerate(feature_names):
+        col = X[:, f_i]
+        lo, hi = float(np.min(col)), float(np.max(col))
+        span = max(1e-6, hi - lo)
+        grid = np.linspace(lo - 0.15 * span, hi + 0.15 * span, 80)
+        for cname in cluster_order:
+            vals = col[cl_arr == cname]
+            if vals.size < 2 or float(np.std(vals)) < 1e-10:
+                continue
+            try:
+                kde = gaussian_kde(vals)
+                dens = kde(grid)
+            except Exception:
+                continue
+            for idx, (xv, dv) in enumerate(zip(grid, dens)):
+                all_rows.append(
+                    {
+                        "Feature": fname,
+                        "Cluster": cname,
+                        "x": float(xv),
+                        "Density": float(dv),
+                        "Order": idx,
+                    }
+                )
+
+    if not all_rows:
+        return []
+    df = pl.DataFrame(all_rows)
+
+    if single_figure:
+        chart = (
+            alt.Chart(df)
+            .mark_area(opacity=0.30, line=True, clip=True)
+            .encode(
+                x=alt.X("x:Q", title="Value"),
+                y=alt.Y("Density:Q", title="Density"),
+                color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+            )
+            .properties(width=220, height=160)
+            .facet(facet=alt.Facet("Feature:N", sort=feature_names, title=None), columns=2)
+            .resolve_scale(x="independent", y="independent")
+        )
+        return [("cluster_densities", "Cluster Density Plot", chart)]
+
+    out: list[tuple[str, str, alt.Chart | alt.LayerChart | alt.FacetChart]] = []
+    for f_i, fname in enumerate(feature_names):
+        sub = df.filter(pl.col("Feature") == fname)
+        if sub.height == 0:
+            continue
+        ch = (
+            alt.Chart(sub)
+            .mark_area(opacity=0.32, line=True, clip=True)
+            .encode(
+                x=alt.X("x:Q", title=fname),
+                y=alt.Y("Density:Q", title="Density"),
+                color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+            )
+            .properties(width=380, height=240)
+        )
+        out.append((f"cluster_density_{f_i}", f"Cluster Density — {fname}", ch))
+    return out
+
+
+def plot_cluster_matrix(
+    X: np.ndarray,
+    cluster_labels: list[str],
+    feature_names: list[str],
+    *,
+    cluster_order: list[str],
+    add_ellipse: bool = False,
+    row_ids: list[int] | None = None,
+    max_features: int = 5,
+) -> alt.Chart | alt.VConcatChart:
+    """Pairwise cluster scatter matrix (with optional 95% confidence ellipses)."""
+    p = min(X.shape[1], max_features)
+    cl_arr = np.array(cluster_labels, dtype=object)
+
+    if p == 2:
+        return _pairwise_cluster_panel(
+            X[:, 0],
+            X[:, 1],
+            cluster_labels,
+            cluster_order=cluster_order,
+            x_title=feature_names[0],
+            y_title=feature_names[1],
+            add_ellipse=add_ellipse,
+            row_ids=row_ids,
+            show_legend=True,
+            size=340,
+        )
+
+    rows_charts: list[alt.HConcatChart] = []
+    for i in range(p):
+        row_panels: list[alt.Chart | alt.LayerChart] = []
+        for j in range(p):
+            if i == j:
+                # Diagonal density panel
+                col = X[:, i]
+                lo, hi = float(np.min(col)), float(np.max(col))
+                span = max(1e-6, hi - lo)
+                grid = np.linspace(lo - 0.1 * span, hi + 0.1 * span, 50)
+                d_rows: list[dict[str, Any]] = []
+                for cname in cluster_order:
+                    vals = col[cl_arr == cname]
+                    if vals.size >= 2 and float(np.std(vals)) > 1e-10:
+                        try:
+                            dens = gaussian_kde(vals)(grid)
+                            for k_idx, (xv, dv) in enumerate(zip(grid, dens)):
+                                d_rows.append({"x": float(xv), "d": float(dv), "Cluster": cname, "o": k_idx})
+                        except Exception:
+                            pass
+                if d_rows:
+                    diag_ch = (
+                        alt.Chart(pl.DataFrame(d_rows))
+                        .mark_line(strokeWidth=1.5, clip=True)
+                        .encode(
+                            x=alt.X("x:Q", title=feature_names[i] if i == p - 1 else None),
+                            y=alt.Y("d:Q", title=feature_names[i] if j == 0 else None, axis=alt.Axis(labels=False, ticks=False)),
+                            color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
+                            order=alt.Order("o:Q"),
+                        )
+                        .properties(width=140, height=140)
+                    )
+                else:
+                    diag_ch = (
+                        alt.Chart(pl.DataFrame({"x": [0.0], "y": [0.0], "lbl": [feature_names[i]]}))
+                        .mark_text(fontSize=11)
+                        .encode(x=alt.X("x:Q", axis=None), y=alt.Y("y:Q", axis=None), text=alt.Text("lbl:N"))
+                        .properties(width=140, height=140)
+                    )
+                row_panels.append(diag_ch)
+            else:
+                panel = _pairwise_cluster_panel(
+                    X[:, j],
+                    X[:, i],
+                    cluster_labels,
+                    cluster_order=cluster_order,
+                    x_title=feature_names[j] if i == p - 1 else None,
+                    y_title=feature_names[i] if j == 0 else None,
+                    add_ellipse=add_ellipse,
+                    row_ids=row_ids,
+                    show_legend=True,
+                    size=140,
+                )
+                row_panels.append(panel)
+        rows_charts.append(alt.hconcat(*row_panels))
+
+    return (
+        alt.vconcat(*rows_charts)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+    )
+
+
+def _pairwise_cluster_panel(
+    x: np.ndarray,
+    y: np.ndarray,
+    cluster_labels: list[str],
+    *,
+    cluster_order: list[str],
+    x_title: str | None,
+    y_title: str | None,
+    add_ellipse: bool,
+    row_ids: list[int] | None,
+    show_legend: bool,
+    size: int,
+) -> alt.LayerChart | alt.Chart:
+    d: dict[str, Any] = {"x": x.tolist(), "y": y.tolist(), "Cluster": cluster_labels}
+    if row_ids is not None and len(row_ids) == x.size:
+        d["_row_id"] = row_ids
+    df = pl.DataFrame(d)
+
+    color_enc = alt.Color(
+        "Cluster:N",
+        sort=cluster_order,
+        legend=alt.Legend(title="Cluster") if show_legend else None,
+    )
+    pts = (
+        alt.Chart(df)
+        .mark_circle(size=30 if size < 200 else 50, opacity=0.75, clip=True)
+        .encode(
+            x=alt.X("x:Q", title=x_title, scale=alt.Scale(zero=False)),
+            y=alt.Y("y:Q", title=y_title, scale=alt.Scale(zero=False)),
+            color=color_enc,
+        )
+    )
+    if not add_ellipse:
+        return pts.properties(width=size, height=size)
+
+    cl_arr = np.array(cluster_labels, dtype=object)
+    ell_rows: list[dict[str, Any]] = []
+    theta = np.linspace(0.0, 2.0 * np.pi, 49)
+    circle = np.vstack([np.cos(theta), np.sin(theta)])
+    chi2_scale = float(np.sqrt(5.9915))  # 95% 2-df chi-square radius
+
+    for cname in cluster_order:
+        mask = cl_arr == cname
+        if int(np.sum(mask)) < 3:
+            continue
+        pts_c = np.column_stack([x[mask], y[mask]])
+        cov = np.cov(pts_c, rowvar=False)
+        if not np.all(np.isfinite(cov)):
+            continue
+        eigvals, eigvecs = np.linalg.eigh(cov)
+        eigvals = np.maximum(eigvals, 1e-10)
+        mean_c = np.mean(pts_c, axis=0)
+        ell = mean_c[:, None] + eigvecs @ (np.sqrt(eigvals)[:, None] * chi2_scale * circle)
+        for idx in range(theta.size):
+            ell_rows.append(
+                {"x": float(ell[0, idx]), "y": float(ell[1, idx]), "Cluster": cname, "Order": idx}
+            )
+
+    if not ell_rows:
+        return pts.properties(width=size, height=size)
+
+    ell_layer = (
+        alt.Chart(pl.DataFrame(ell_rows))
+        .mark_line(strokeWidth=1.4, clip=True)
+        .encode(
+            x=alt.X("x:Q", title=x_title, scale=alt.Scale(zero=False)),
+            y=alt.Y("y:Q", title=y_title, scale=alt.Scale(zero=False)),
+            color=color_enc,
+            order=alt.Order("Order:Q"),
+        )
+    )
+    return (
+        alt.layer(pts, ell_layer)
+        .resolve_scale(color="shared")
+        .resolve_legend(color="shared")
+        .properties(width=size, height=size)
+    )
+
+
+def plot_dendrogram(
+    linkage_matrix: np.ndarray,
+    *,
+    n_clusters: int | None = None,
+    truncate_p: int = 40,
+) -> alt.LayerChart | alt.Chart:
+    """Clean Vega-Lite v6 dendrogram from a SciPy hierarchical linkage matrix."""
+    n_leaves = linkage_matrix.shape[0] + 1
+    trunc_kwargs: dict[str, Any] = {}
+    if n_leaves > truncate_p:
+        trunc_kwargs = {"truncate_mode": "lastp", "p": truncate_p}
+
+    ddata = scipy_dendrogram(linkage_matrix, no_plot=True, **trunc_kwargs)
+    icoord = ddata["icoord"]
+    dcoord = ddata["dcoord"]
+
+    seg_rows: list[dict[str, Any]] = []
+    for xs, ys in zip(icoord, dcoord):
+        # Each U-shaped link has 3 segments: (0->1), (1->2), (2->3)
+        for a, b in ((0, 1), (1, 2), (2, 3)):
+            seg_rows.append({"x": float(xs[a]), "y": float(ys[a]), "x2": float(xs[b]), "y2": float(ys[b])})
+
+    df = pl.DataFrame(seg_rows)
+    base = (
+        alt.Chart(df)
+        .mark_rule(strokeWidth=1.4, clip=True)
+        .encode(
+            x=alt.X("x:Q", title="Observations", axis=alt.Axis(labels=False, ticks=False)),
+            y=alt.Y("y:Q", title="Height / Distance"),
+            x2=alt.X2("x2:Q"),
+            y2=alt.Y2("y2:Q"),
+        )
+    )
+    if n_clusters is not None and 2 <= n_clusters <= linkage_matrix.shape[0]:
+        cut_h = 0.5 * (
+            float(linkage_matrix[-n_clusters + 1, 2]) + float(linkage_matrix[-n_clusters, 2])
+        )
+        cut_df = pl.DataFrame({"h": [cut_h]})
+        cut_rule = (
+            alt.Chart(cut_df)
+            .mark_rule(strokeDash=[5, 4], strokeWidth=1.5, clip=True)
+            .encode(y=alt.Y("h:Q", title="Height / Distance"))
+        )
+        return alt.layer(base, cut_rule).properties(width=460, height=300)
+
+    return base.properties(width=460, height=300)
