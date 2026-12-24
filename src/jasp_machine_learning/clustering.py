@@ -2199,8 +2199,8 @@ def _prepare_clustering_data_safe(
 ) -> PreparedClusteringData:
     """Project, clean, and optionally Z-score scale numeric clustering features.
 
-    Handles both `av2` manifests (where `base_row_ids()` returns base row IDs) and
-    plain Arrow datasets (where `base_row_ids()` returns `None`).
+    Handles both `jasp-table-v3` view manifests (where `base_row_ids()` returns base row IDs)
+    and plain dataset manifests (where `base_row_ids()` returns `None`).
     """
     pred_toks = [c for c in opts.predictors if c]
     if len(pred_toks) < 2:

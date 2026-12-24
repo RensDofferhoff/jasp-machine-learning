@@ -892,7 +892,7 @@ def test_d11_encoded_classification_and_prediction_no_leaks(tmp_path: Path) -> N
         }
     )
 
-    ds, d2t = make_encoded_dataset(train_df, tmp_path / "train_av2", dataset_id="enc-train")
+    ds, d2t = make_encoded_dataset(train_df, tmp_path / "train_v3", dataset_id="enc-train")
     t_col = d2t["Target Class (0/1)"]
     f1_col = d2t["Feature α (score)"]
     f2_col = d2t["Feature β / ratio"]
@@ -959,7 +959,7 @@ def test_d11_encoded_classification_and_prediction_no_leaks(tmp_path: Path) -> N
             "Feature β / ratio": [-1.2, 1.4, -0.3],
         }
     )
-    new_ds, new_d2t = make_encoded_dataset(new_df, tmp_path / "new_av2", dataset_id="enc-new")
+    new_ds, new_d2t = make_encoded_dataset(new_df, tmp_path / "new_v3", dataset_id="enc-new")
     model_ds = make_dataset(saved_model_df, tmp_path / "model.arrow", dataset_id="enc-model")
 
     pred_res = jt.run(
