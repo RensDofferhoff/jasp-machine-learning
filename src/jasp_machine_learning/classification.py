@@ -1502,6 +1502,7 @@ _LDA_METHOD_LABELS: dict[str, str] = {
 
 
 class LdaClassificationOptions(ClassificationBaseOptions):
+    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
     estimation_method: str = Field(default="moment", alias="estimationMethod")
     coefficients_table: bool = Field(default=False, alias="coefficientsTable")
     prior_table: bool = Field(default=False, alias="priorTable")
@@ -2781,6 +2782,7 @@ def _eval_activation_curve(actfct: str, x: np.ndarray) -> np.ndarray:
 
 
 class NeuralNetworkClassificationOptions(ClassificationBaseOptions):
+    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
     actfct: str = Field(default="sigmoid", alias="actfct")
     algorithm: str = Field(default="rprop+", alias="algorithm")
     learning_rate: float = Field(default=0.05, alias="learningRate")

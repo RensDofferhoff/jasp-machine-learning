@@ -214,12 +214,14 @@ class SupervisedBaseOptions(BaseMLOptions):
 class RegressionBaseOptions(SupervisedBaseOptions):
     """Shared options for all 8 supervised Regression analyses."""
 
+    target: str = jasp.Var(alias="target", min_numeric_levels=1)
     predicted_performance_plot: bool = Field(default=False, alias="predictedPerformancePlot")
 
 
 class ClassificationBaseOptions(SupervisedBaseOptions):
     """Shared options for all 9 supervised Classification analyses."""
 
+    target: str = jasp.Var(alias="target", min_levels=2)
     confusion_table: bool = Field(default=False, alias="confusionTable")
     confusion_proportions: bool = Field(default=False, alias="confusionProportions")
     confusion_transpose: bool = Field(default=False, alias="confusionTranspose")
@@ -234,6 +236,7 @@ class ClassificationBaseOptions(SupervisedBaseOptions):
 class ClusteringBaseOptions(BaseMLOptions):
     """Shared options for all 6 unsupervised Clustering analyses."""
 
+    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
     manual_number_of_clusters: int = Field(default=3, alias="manualNumberOfClusters")
     model_optimization_method: str = Field(default="bic", alias="modelOptimizationMethod")
     max_number_of_clusters: int = Field(default=10, alias="maxNumberOfClusters")
