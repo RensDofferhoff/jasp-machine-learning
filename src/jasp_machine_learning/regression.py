@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import warnings
 from typing import Any
 
@@ -2082,6 +2083,16 @@ def _fit_random_forest_step(
     n_target_trees = max(1, min(2000, int(no_of_trees if is_manual else max_trees)))
     checkpoints = _rf_tree_checkpoints(n_target_trees)
 
+    # Scale extreme targets inside sklearn RF to prevent int64 cast warnings / criterion overflow
+    y_abs_max = float(np.max(np.abs(y_fit))) if y_fit.size > 0 else 0.0
+    if math.isfinite(y_abs_max) and (y_abs_max > 1e15 or (0.0 < y_abs_max < 1e-15)):
+        y_scale = y_abs_max
+    else:
+        y_scale = 1.0
+    y_fit_s = y_fit / y_scale
+    y_val_s = y_val / y_scale
+    y_scale2 = y_scale * y_scale
+
     sweep_rf = RandomForestRegressor(
         n_estimators=checkpoints[0],
         max_features=max_feat,
@@ -2101,14 +2112,14 @@ def _fit_random_forest_step(
         for n_t in checkpoints:
             jasp.check_cancelled()
             sweep_rf.set_params(n_estimators=n_t)
-            sweep_rf.fit(X_fit, y_fit)
+            sweep_rf.fit(X_fit, y_fit_s)
             tree_grid.append(n_t)
-            oob_v = _rf_oob_mse(sweep_rf, y_fit)
+            oob_v = _rf_oob_mse(sweep_rf, y_fit_s)
             if oob_v is None:
-                oob_v = _mse(y_fit, sweep_rf.predict(X_fit))
-            oob_curve.append(float(oob_v))
+                oob_v = _mse(y_fit_s, sweep_rf.predict(X_fit))
+            oob_curve.append(float(oob_v) * y_scale2)
             if uses_validation_split and X_val.shape[0] > 0:
-                val_curve.append(_mse(y_val, sweep_rf.predict(X_val)))
+                val_curve.append(_mse(y_val_s, sweep_rf.predict(X_val)) * y_scale2)
 
     if is_manual:
         best_trees = n_target_trees
@@ -2131,21 +2142,22 @@ def _fit_random_forest_step(
                 bootstrap=True,
                 oob_score=use_oob,
                 random_state=seed,
-            ).fit(X_fit, y_fit)
-        valid_mse = _mse(y_val, model.predict(X_val)) if uses_validation_split else float(oob_curve[best_idx])
+            ).fit(X_fit, y_fit_s)
+        valid_mse = _mse(y_val_s, model.predict(X_val)) * y_scale2 if uses_validation_split else float(oob_curve[best_idx])
 
-    oob_error = _rf_oob_mse(model, y_fit)
-    test_pred = np.asarray(model.predict(X_test), dtype=np.float64).ravel()
-    all_pred = np.asarray(model.predict(X_all), dtype=np.float64).ravel()
+    oob_raw = _rf_oob_mse(model, y_fit_s)
+    oob_error = float(oob_raw) * y_scale2 if oob_raw is not None else None
+    test_pred = np.asarray(model.predict(X_test), dtype=np.float64).ravel() * y_scale
+    all_pred = np.asarray(model.predict(X_all), dtype=np.float64).ravel() * y_scale
 
     # Impurity-based node purity importance (scaled to total RSS reduction per tree)
-    total_sse = float(np.sum((y_fit - float(np.mean(y_fit))) ** 2))
+    total_sse = float(np.sum((y_fit_s - float(np.mean(y_fit_s))) ** 2)) * y_scale2
     enc_purity = np.asarray(model.feature_importances_, dtype=np.float64).ravel() * max(total_sse, 1.0)
 
     # Permutation MSE increase (Mean Decrease in Accuracy) per raw feature group
     X_perm_eval = X_val if (uses_validation_split and X_val.shape[0] >= 4) else X_fit
-    y_perm_eval = y_val if (uses_validation_split and X_val.shape[0] >= 4) else y_fit
-    base_mse = _mse(y_perm_eval, model.predict(X_perm_eval))
+    y_perm_eval = y_val_s if (uses_validation_split and X_val.shape[0] >= 4) else y_fit_s
+    base_mse = _mse(y_perm_eval, model.predict(X_perm_eval)) * y_scale2
     rng = np.random.default_rng(seed + 17)
     n_rep = 8
     acc_decrease: list[float] = []
@@ -2158,7 +2170,7 @@ def _fit_random_forest_step(
             for c_i in grp:
                 if 0 <= c_i < X_p.shape[1]:
                     X_p[:, c_i] = X_p[perm, c_i]
-            deltas.append(_mse(y_perm_eval, model.predict(X_p)) - base_mse)
+            deltas.append(_mse(y_perm_eval, model.predict(X_p)) * y_scale2 - base_mse)
         acc_decrease.append(float(np.mean(deltas)))
 
     return {
@@ -2482,7 +2494,12 @@ def _fit_regularized_step(
             )
             fold_mses[f_i] = _mse(y_fit[va_i], m_f.predict(X_fit[va_i]))
         cv_mse[i] = float(np.mean(fold_mses))
-        cv_se[i] = float(np.std(fold_mses, ddof=1) / np.sqrt(fold_mses.size)) if fold_mses.size > 1 else 0.0
+        if fold_mses.size > 1:
+            fm_scale = float(np.max(np.abs(fold_mses)))
+            fm_std = fm_scale * float(np.std(fold_mses / fm_scale, ddof=1)) if (fm_scale > 0.0 and math.isfinite(fm_scale)) else 0.0
+            cv_se[i] = fm_std / math.sqrt(fold_mses.size)
+        else:
+            cv_se[i] = 0.0
 
         m_full = _fit_regularized_estimator(
             X_fit,
