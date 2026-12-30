@@ -55,19 +55,17 @@ class _ClusteringOptions(ClusteringBaseOptions):
     """Shared clustering options with QML-aligned defaults."""
 
     # Match ClusterInfo.qml / Tsne.qml / ClusterMeans.qml / ClusterDensity.qml defaults
-    table_cluster_information: bool = Field(default=True, alias="tableClusterInformation")
-    table_cluster_information_within_ss: bool = Field(
+    table_cluster_information: jasp.QmlBool = True
+    table_cluster_information_within_ss: jasp.QmlBool = Field(
         default=True, alias="tableClusterInformationWithinSumOfSquares"
     )
-    table_cluster_information_silhouette: bool = Field(
+    table_cluster_information_silhouette: jasp.QmlBool = Field(
         default=False, alias="tableClusterInformationSilhouetteScore"
     )
-    tsne_cluster_plot_legend: bool = Field(default=True, alias="tsneClusterPlotLegend")
-    cluster_mean_plot_bar_plot: bool = Field(default=True, alias="clusterMeanPlotBarPlot")
-    cluster_mean_plot_single_figure: bool = Field(default=True, alias="clusterMeanPlotSingleFigure")
-    cluster_density_plot_single_figure: bool = Field(
-        default=True, alias="clusterDensityPlotSingleFigure"
-    )
+    tsne_cluster_plot_legend: jasp.QmlBool = True
+    cluster_mean_plot_bar_plot: jasp.QmlBool = True
+    cluster_mean_plot_single_figure: jasp.QmlBool = True
+    cluster_density_plot_single_figure: jasp.QmlBool = True
 
     def is_manual(self) -> bool:
         if self.model_optimization == "manual":
@@ -80,53 +78,53 @@ class _ClusteringOptions(ClusteringBaseOptions):
 class DensityBasedClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringDensityBased`."""
 
-    model_optimization: str = Field(default="manual", alias="modelOptimization")
-    manual: bool = Field(default=True, alias="manual")
-    epsilon_neighborhood_size: float = Field(default=2.0, alias="epsilonNeighborhoodSize")
-    min_core_points: int = Field(default=5, alias="minCorePoints")
-    distance: str = Field(default="normalDensities", alias="distance")
-    k_distance_plot: bool = Field(default=False, alias="kDistancePlot")
+    model_optimization: jasp.QmlStr = "manual"
+    manual: jasp.QmlBool = True
+    epsilon_neighborhood_size: jasp.QmlFloat = 2.0
+    min_core_points: jasp.QmlInt = 5
+    distance: jasp.QmlStr = "normalDensities"
+    k_distance_plot: jasp.QmlBool = False
 
 
 class FuzzyCMeansClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringFuzzyCMeans`."""
 
-    max_number_iterations: int = Field(default=25, alias="maxNumberIterations")
-    fuzziness_parameter: float = Field(default=2.0, alias="fuzzinessParameter")
+    max_number_iterations: jasp.QmlInt = 25
+    fuzziness_parameter: jasp.QmlFloat = 2.0
 
 
 class HierarchicalClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringHierarchical`."""
 
-    distance: str = Field(default="euclidean", alias="distance")
-    linkage: str = Field(default="average", alias="linkage")
-    dendrogram: bool = Field(default=False, alias="dendrogram")
+    distance: jasp.QmlStr = "euclidean"
+    linkage: jasp.QmlStr = "average"
+    dendrogram: jasp.QmlBool = False
 
 
 class ModelBasedClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringModelBased`."""
 
-    model_name: str = Field(default="auto", alias="modelName")
-    max_number_iterations: int = Field(default=25, alias="maxNumberIterations")
-    table_model_parameters: bool = Field(default=False, alias="tableModelParameters")
+    model_name: jasp.QmlStr = "auto"
+    max_number_iterations: jasp.QmlInt = 25
+    table_model_parameters: jasp.QmlBool = False
 
 
 class KMeansClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringKMeans`."""
 
-    centers: str = Field(default="means", alias="centers")
-    algorithm: str = Field(default="Hartigan-Wong", alias="algorithm")
-    distance: str = Field(default="euclidean", alias="distance")
-    max_number_iterations: int = Field(default=25, alias="maxNumberIterations")
-    no_of_random_sets: int = Field(default=25, alias="noOfRandomSets")
+    centers: jasp.QmlStr = "means"
+    algorithm: jasp.QmlStr = "Hartigan-Wong"
+    distance: jasp.QmlStr = "euclidean"
+    max_number_iterations: jasp.QmlInt = 25
+    no_of_random_sets: jasp.QmlInt = 25
 
 
 class RandomForestClusteringOptions(_ClusteringOptions):
     """Options for `mlClusteringRandomForest`."""
 
-    number_of_trees: int = Field(default=1000, alias="numberOfTrees")
-    feature_importance_table: bool = Field(default=False, alias="featureImportanceTable")
-    feature_importance_permutations: int = Field(default=50, alias="featureImportancePermutations")
+    number_of_trees: jasp.QmlInt = 1000
+    feature_importance_table: jasp.QmlBool = False
+    feature_importance_permutations: jasp.QmlInt = 50
 
 
 # ---------------------------------------------------------------------------

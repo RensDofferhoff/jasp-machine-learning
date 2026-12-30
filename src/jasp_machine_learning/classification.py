@@ -28,7 +28,6 @@ from ._common import (
     ClassificationBaseOptions,
     PreparedSupervisedData,
     add_classification_common_outputs,
-    coerce_ci_level,
     coerce_layers,
     coerce_percent_fraction,
     effective_seed,
@@ -72,12 +71,6 @@ def _ready_check(opts: ClassificationBaseOptions, min_predictors: int = 1) -> bo
     return bool(opts.target) and len(preds) >= min_predictors
 
 
-def _make_footnotes(notes: list[str] | None, prefix: str = "fn") -> list[jasp.Footnote]:
-    if not notes:
-        return []
-    return [jasp.Footnote(id=f"{prefix}_{i}", text=str(t)) for i, t in enumerate(notes) if t]
-
-
 def _empty_summary_report(
     title: str,
     extra_columns: list[jasp.TableColumn],
@@ -102,9 +95,9 @@ def _empty_summary_report(
         title=f"Model Summary: {title}",
         columns=cols,
         rows=[],
-        footnotes=_make_footnotes(
+        footnotes=jasp.make_footnotes(
             [f"Please provide a target variable and at least {min_predictors} {noun}."],
-            "empty",
+            prefix="empty",
         ),
     )
     return report
@@ -160,7 +153,7 @@ def _add_classification_summary_table(
         title=f"Model Summary: {title}",
         columns=cols,
         rows=[row],
-        footnotes=_make_footnotes(all_notes, "summary"),
+        footnotes=jasp.make_footnotes(all_notes, prefix="summary"),
     )
 
 
@@ -562,15 +555,15 @@ class MixedNaiveBayesClassifier:
 
 
 class BoostingClassificationOptions(ClassificationBaseOptions):
-    shrinkage: float = Field(default=0.1, alias="shrinkage")
-    interaction_depth: int = Field(default=1, alias="interactionDepth")
-    min_observations_in_node: int = Field(default=10, alias="minObservationsInNode")
-    bagging_fraction: float = Field(default=50.0, alias="baggingFraction")
-    no_of_trees: int = Field(default=100, alias="noOfTrees")
-    max_trees: int = Field(default=100, alias="maxTrees")
-    out_of_bag_improvement_plot: bool = Field(default=False, alias="outOfBagImprovementPlot")
-    deviance_plot: bool = Field(default=False, alias="deviancePlot")
-    relative_influence_plot: bool = Field(default=False, alias="relativeInfluencePlot")
+    shrinkage: jasp.QmlFloat = 0.1
+    interaction_depth: jasp.QmlInt = 1
+    min_observations_in_node: jasp.QmlInt = 10
+    bagging_fraction: jasp.QmlFloat = 50.0
+    no_of_trees: jasp.QmlInt = 100
+    max_trees: jasp.QmlInt = 100
+    out_of_bag_improvement_plot: jasp.QmlBool = False
+    deviance_plot: jasp.QmlBool = False
+    relative_influence_plot: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -877,15 +870,15 @@ def ml_classification_boosting(
 
 
 class DecisionTreeClassificationOptions(ClassificationBaseOptions):
-    min_observations_for_split: int = Field(default=20, alias="minObservationsForSplit")
-    min_observations_in_node: int = Field(default=7, alias="minObservationsInNode")
-    interaction_depth: int = Field(default=30, alias="interactionDepth")
-    complexity_parameter: float = Field(default=0.01, alias="complexityParameter")
-    max_complexity_parameter: float = Field(default=1.0, alias="maxComplexityParameter")
-    splits_table: bool = Field(default=False, alias="splitsTable")
-    splits_tree_table: bool = Field(default=True, alias="splitsTreeTable")
-    optim_plot: bool = Field(default=False, alias="optimPlot")
-    decision_tree_plot: bool = Field(default=False, alias="decisionTreePlot")
+    min_observations_for_split: jasp.QmlInt = 20
+    min_observations_in_node: jasp.QmlInt = 7
+    interaction_depth: jasp.QmlInt = 30
+    complexity_parameter: jasp.QmlFloat = 0.01
+    max_complexity_parameter: jasp.QmlFloat = 1.0
+    splits_table: jasp.QmlBool = False
+    splits_tree_table: jasp.QmlBool = True
+    optim_plot: jasp.QmlBool = False
+    decision_tree_plot: jasp.QmlBool = False
 
 
 def _extract_tree_splits(
@@ -1140,7 +1133,7 @@ def ml_classification_decision_tree(
                 jasp.TableColumn(key="improve", label="Improvement", type="number"),
             ],
             rows=split_rows,
-            footnotes=_make_footnotes(split_notes, "splits"),
+            footnotes=jasp.make_footnotes(split_notes, prefix="splits"),
         )
 
     if opts.optim_plot and not is_manual and res["alpha_grid"].size > 0:
@@ -1194,20 +1187,17 @@ _KNN_WEIGHT_LABELS: dict[str, str] = {
 
 
 class KnnClassificationOptions(ClassificationBaseOptions):
-    weights: str = Field(default="rectangular", alias="weights")
-    distance_parameter_manual: int = Field(default=2, alias="distanceParameterManual")
-    no_of_nearest_neighbours: int = Field(default=3, alias="noOfNearestNeighbours")
-    max_nearest_neighbors: int = Field(default=10, alias="maxNearestNeighbors")
-    error_vs_k_plot: bool = Field(default=False, alias="errorVsKPlot")
-    weights_plot: bool = Field(default=False, alias="weightsPlot")
+    weights: jasp.QmlStr = "rectangular"
+    distance_parameter_manual: jasp.QmlInt = 2
+    no_of_nearest_neighbours: jasp.QmlInt = 3
+    max_nearest_neighbors: jasp.QmlInt = 10
+    error_vs_k_plot: jasp.QmlBool = False
+    weights_plot: jasp.QmlBool = False
 
-    @field_validator("distance_parameter_manual", mode="before")
+    @field_validator("distance_parameter_manual", mode="after")
     @classmethod
-    def _coerce_dist(cls, v: Any) -> int:
-        try:
-            return 1 if int(float(v)) == 1 else 2
-        except (TypeError, ValueError):
-            return 2
+    def _coerce_dist(cls, v: int) -> int:
+        return 1 if v == 1 else 2
 
 
 @jasp.step(cache="auto")
@@ -1502,20 +1492,20 @@ _LDA_METHOD_LABELS: dict[str, str] = {
 
 
 class LdaClassificationOptions(ClassificationBaseOptions):
-    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
-    estimation_method: str = Field(default="moment", alias="estimationMethod")
-    coefficients_table: bool = Field(default=False, alias="coefficientsTable")
-    prior_table: bool = Field(default=False, alias="priorTable")
-    mean_table: bool = Field(default=False, alias="meanTable")
-    matrix_plot: bool = Field(default=False, alias="matrixPlot")
-    plot_densities: bool = Field(default=True, alias="plotDensities")
-    plot_statistics: bool = Field(default=True, alias="plotStatistics")
-    manova_table: bool = Field(default=False, alias="manovaTable")
-    box_test: bool = Field(default=False, alias="boxTest")
-    multicol_table: bool = Field(default=False, alias="multicolTable")
-    multinormal_table: bool = Field(default=False, alias="multinormalTable")
-    model_optimization: str = Field(default="manual", alias="modelOptimization")
-    manual: bool = Field(default=True, alias="manual")
+    predictors: jasp.QmlVars = jasp.Vars(min_numeric_levels=1)
+    estimation_method: jasp.QmlStr = "moment"
+    coefficients_table: jasp.QmlBool = False
+    prior_table: jasp.QmlBool = False
+    mean_table: jasp.QmlBool = False
+    matrix_plot: jasp.QmlBool = False
+    plot_densities: jasp.QmlBool = True
+    plot_statistics: jasp.QmlBool = True
+    manova_table: jasp.QmlBool = False
+    box_test: jasp.QmlBool = False
+    multicol_table: jasp.QmlBool = False
+    multinormal_table: jasp.QmlBool = False
+    model_optimization: jasp.QmlStr = "manual"
+    manual: jasp.QmlBool = True
 
 
 @jasp.step(cache="auto")
@@ -2131,7 +2121,7 @@ def ml_classification_lda(
                 jasp.TableColumn(key="p", label="p", type="pvalue"),
             ],
             rows=manova_rows,
-            footnotes=_make_footnotes(["The null hypothesis specifies equal class means."], "manova"),
+            footnotes=jasp.make_footnotes(["The null hypothesis specifies equal class means."], prefix="manova"),
         )
 
     if opts.box_test:
@@ -2147,7 +2137,7 @@ def ml_classification_lda(
                 jasp.TableColumn(key="p", label="p", type="pvalue"),
             ],
             rows=[box_row],
-            footnotes=_make_footnotes(box_notes, "box"),
+            footnotes=jasp.make_footnotes(box_notes, prefix="box"),
         )
 
     if opts.multicol_table:
@@ -2161,9 +2151,9 @@ def ml_classification_lda(
                 jasp.TableColumn(key="vif", label="VIF", type="number"),
             ],
             rows=mc_rows,
-            footnotes=_make_footnotes(
+            footnotes=jasp.make_footnotes(
                 ["Values of Tolerance < 0.1 or VIF > 10 indicate substantial multicollinearity."],
-                "multicol",
+                prefix="multicol",
             ),
         )
 
@@ -2178,7 +2168,7 @@ def ml_classification_lda(
                 jasp.TableColumn(key="p", label="p", type="pvalue"),
             ],
             rows=mn_rows,
-            footnotes=_make_footnotes(mn_notes, "mardia"),
+            footnotes=jasp.make_footnotes(mn_notes, prefix="mardia"),
         )
 
     if opts.matrix_plot and (opts.plot_densities or opts.plot_statistics):
@@ -2213,14 +2203,14 @@ _LINK_LABELS: dict[str, str] = {
 
 
 class LogisticMultinomialClassificationOptions(ClassificationBaseOptions):
-    link: str = Field(default="logit", alias="link")
-    intercept: bool = Field(default=True, alias="intercept")
-    coef_table: bool = Field(default=False, alias="coefTable")
-    coef_table_conf_int: bool = Field(default=False, alias="coefTableConfInt")
-    coef_table_conf_int_level: float = Field(default=95.0, alias="coefTableConfIntLevel")
-    formula: bool = Field(default=False, alias="formula")
-    model_optimization: str = Field(default="manual", alias="modelOptimization")
-    manual: bool = Field(default=True, alias="manual")
+    link: jasp.QmlStr = "logit"
+    intercept: jasp.QmlBool = True
+    coef_table: jasp.QmlBool = False
+    coef_table_conf_int: jasp.QmlBool = False
+    coef_table_conf_int_level: jasp.QmlCI = 0.95
+    formula: jasp.QmlBool = False
+    model_optimization: jasp.QmlStr = "manual"
+    manual: jasp.QmlBool = True
 
 
 @jasp.step(cache="auto")
@@ -2417,7 +2407,7 @@ def ml_classification_logistic_multinomial(
     )
 
     if opts.coef_table:
-        ci_level = coerce_ci_level(opts.coef_table_conf_int_level, 0.95)
+        ci_level = float(np.clip(opts.coef_table_conf_int_level, 0.50, 0.9999))
         z_crit = float(stats.norm.ppf(0.5 + 0.5 * ci_level))
         term_names = (["(Intercept)"] if opts.intercept else []) + list(
             prep.feature_schema["encoded_feature_names"]
@@ -2509,7 +2499,7 @@ def ml_classification_logistic_multinomial(
             title="Regression Coefficients",
             columns=cols,
             rows=rows,
-            footnotes=_make_footnotes(coef_notes, "coef"),
+            footnotes=jasp.make_footnotes(coef_notes, prefix="coef"),
         )
 
     return report
@@ -2533,10 +2523,10 @@ def _format_linear_equation(term_names: list[str], coefs: np.ndarray) -> str:
 
 
 class NaiveBayesClassificationOptions(ClassificationBaseOptions):
-    smoothing_parameter: float = Field(default=0.0, alias="smoothingParameter")
-    table_posterior: bool = Field(default=False, alias="tablePosterior")
-    model_optimization: str = Field(default="manual", alias="modelOptimization")
-    manual: bool = Field(default=True, alias="manual")
+    smoothing_parameter: jasp.QmlFloat = 0.0
+    table_posterior: jasp.QmlBool = False
+    model_optimization: jasp.QmlStr = "manual"
+    manual: jasp.QmlBool = True
 
 
 @jasp.step(cache="auto")
@@ -2667,9 +2657,9 @@ def ml_classification_naive_bayes(
                     title=f"Feature: {fname}",
                     columns=cols,
                     rows=rows,
-                    footnotes=_make_footnotes(
+                    footnotes=jasp.make_footnotes(
                         ["The table displays the conditional probabilities given the target class."],
-                        f"post_{f_idx}",
+                        prefix=f"post_{f_idx}",
                     ),
                 )
             else:
@@ -2694,11 +2684,11 @@ def ml_classification_naive_bayes(
                         jasp.TableColumn(key="sd", label="Std. deviation", type="number"),
                     ],
                     rows=rows,
-                    footnotes=_make_footnotes(
+                    footnotes=jasp.make_footnotes(
                         [
                             "The table displays the mean and standard deviation of the feature given the target class."
                         ],
-                        f"post_{f_idx}",
+                        prefix=f"post_{f_idx}",
                     ),
                 )
         report.section("posterior_statistics", "Posterior Statistics", sub_rep.to_document().nodes)
@@ -2782,30 +2772,30 @@ def _eval_activation_curve(actfct: str, x: np.ndarray) -> np.ndarray:
 
 
 class NeuralNetworkClassificationOptions(ClassificationBaseOptions):
-    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
-    actfct: str = Field(default="sigmoid", alias="actfct")
-    algorithm: str = Field(default="rprop+", alias="algorithm")
-    learning_rate: float = Field(default=0.05, alias="learningRate")
-    loss_function: str = Field(default="sumOfSquares", alias="lossFunction")
-    threshold: float = Field(default=1.0, alias="threshold")
-    max_training_repetitions: int = Field(default=100000, alias="maxTrainingRepetitions")
-    layers: Any = Field(default_factory=lambda: [{"nodes": 1}], alias="layers")
-    population_size: int = Field(default=20, alias="populationSize")
-    max_generations: int = Field(default=10, alias="maxGenerations")
-    max_layers: int = Field(default=10, alias="maxLayers")
-    max_nodes: int = Field(default=10, alias="maxNodes")
-    selection_method: str = Field(default="roulette", alias="selectionMethod")
-    candidates: int = Field(default=5, alias="candidates")
-    crossover_method: str = Field(default="uniform", alias="crossoverMethod")
-    mutation_method: str = Field(default="random", alias="mutationMethod")
-    mutation_rate: float = Field(default=10.0, alias="mutationRate")
-    survival_method: str = Field(default="fitness", alias="survivalMethod")
-    elitism: bool = Field(default=True, alias="elitism")
-    elitism_proportion: float = Field(default=10.0, alias="elitismProportion")
-    coefficients_table: bool = Field(default=False, alias="coefficientsTable")
-    activation_function_plot: bool = Field(default=False, alias="activationFunctionPlot")
-    mean_squared_error_plot: bool = Field(default=False, alias="meanSquaredErrorPlot")
-    network_graph: bool = Field(default=False, alias="networkGraph")
+    predictors: jasp.QmlVars = jasp.Vars(min_numeric_levels=1)
+    actfct: jasp.QmlStr = "sigmoid"
+    algorithm: jasp.QmlStr = "rprop+"
+    learning_rate: jasp.QmlFloat = 0.05
+    loss_function: jasp.QmlStr = "sumOfSquares"
+    threshold: jasp.QmlFloat = 1.0
+    max_training_repetitions: jasp.QmlInt = 100000
+    layers: Any = Field(default_factory=lambda: [{"nodes": 1}])
+    population_size: jasp.QmlInt = 20
+    max_generations: jasp.QmlInt = 10
+    max_layers: jasp.QmlInt = 10
+    max_nodes: jasp.QmlInt = 10
+    selection_method: jasp.QmlStr = "roulette"
+    candidates: jasp.QmlInt = 5
+    crossover_method: jasp.QmlStr = "uniform"
+    mutation_method: jasp.QmlStr = "random"
+    mutation_rate: jasp.QmlFloat = 10.0
+    survival_method: jasp.QmlStr = "fitness"
+    elitism: jasp.QmlBool = True
+    elitism_proportion: jasp.QmlFloat = 10.0
+    coefficients_table: jasp.QmlBool = False
+    activation_function_plot: jasp.QmlBool = False
+    mean_squared_error_plot: jasp.QmlBool = False
+    network_graph: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -3134,7 +3124,7 @@ def ml_classification_neural_network(
                 jasp.TableColumn(key="value", label="Weight", type="number"),
             ],
             rows=weight_rows[:400],
-            footnotes=_make_footnotes(
+            footnotes=jasp.make_footnotes(
                 [
                     f"The weights are input for the {act_label.lower()} activation function."
                     + (
@@ -3143,7 +3133,7 @@ def ml_classification_neural_network(
                         else ""
                     )
                 ],
-                "nn_weights",
+                prefix="nn_weights",
             ),
         )
 
@@ -3193,14 +3183,14 @@ def ml_classification_neural_network(
 
 
 class RandomForestClassificationOptions(ClassificationBaseOptions):
-    bagging_fraction: float = Field(default=50.0, alias="baggingFraction")
-    no_of_predictors: str = Field(default="auto", alias="noOfPredictors")
-    number_of_predictors: int = Field(default=1, alias="numberOfPredictors")
-    no_of_trees: int = Field(default=100, alias="noOfTrees")
-    max_trees: int = Field(default=100, alias="maxTrees")
-    trees_vs_model_error_plot: bool = Field(default=False, alias="treesVsModelErrorPlot")
-    accuracy_decrease_plot: bool = Field(default=False, alias="accuracyDecreasePlot")
-    purity_increase_plot: bool = Field(default=False, alias="purityIncreasePlot")
+    bagging_fraction: jasp.QmlFloat = 50.0
+    no_of_predictors: jasp.QmlStr = "auto"
+    number_of_predictors: jasp.QmlInt = 1
+    no_of_trees: jasp.QmlInt = 100
+    max_trees: jasp.QmlInt = 100
+    trees_vs_model_error_plot: jasp.QmlBool = False
+    accuracy_decrease_plot: jasp.QmlBool = False
+    purity_increase_plot: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -3515,16 +3505,16 @@ _SVM_KERNEL_MAP: dict[str, str] = {
 
 
 class SvmClassificationOptions(ClassificationBaseOptions):
-    weights: str = Field(default="linear", alias="weights")
-    degree: float = Field(default=3.0, alias="degree")
-    gamma: float = Field(default=1.0, alias="gamma")
-    complexity_parameter: float = Field(default=0.0, alias="complexityParameter")
-    tolerance: float = Field(default=0.001, alias="tolerance")
-    epsilon: float = Field(default=0.01, alias="epsilon")
-    cost: float = Field(default=1.0, alias="cost")
-    max_cost: float = Field(default=5.0, alias="maxCost")
-    support_vectors_table: bool = Field(default=False, alias="supportVectorsTable")
-    optim_plot: bool = Field(default=False, alias="optimPlot")
+    weights: jasp.QmlStr = "linear"
+    degree: jasp.QmlFloat = 3.0
+    gamma: jasp.QmlFloat = 1.0
+    complexity_parameter: jasp.QmlFloat = 0.0
+    tolerance: jasp.QmlFloat = 0.001
+    epsilon: jasp.QmlFloat = 0.01
+    cost: jasp.QmlFloat = 1.0
+    max_cost: jasp.QmlFloat = 5.0
+    support_vectors_table: jasp.QmlBool = False
+    optim_plot: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -3773,7 +3763,7 @@ def ml_classification_svm(
             title="Support Vectors",
             columns=cols,
             rows=sv_rows,
-            footnotes=_make_footnotes(sv_notes, "sv"),
+            footnotes=jasp.make_footnotes(sv_notes, prefix="sv"),
         )
 
     if opts.optim_plot and not is_manual and res["cost_grid"].size > 0:

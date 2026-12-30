@@ -25,7 +25,6 @@ from ._common import (
     PreparedSupervisedData,
     RegressionBaseOptions,
     add_regression_common_outputs,
-    coerce_ci_level,
     coerce_layers,
     coerce_percent_fraction,
     effective_seed,
@@ -107,11 +106,6 @@ def _is_ready(data: jasp.Dataset, opts: RegressionBaseOptions) -> bool:
     return len(preds) >= 1
 
 
-def _make_footnotes(texts: list[str], *, prefix: str = "fn") -> list[jasp.Footnote]:
-    """Convert plain footnote strings into valid `jasp.Footnote` objects."""
-    return [jasp.Footnote(id=f"{prefix}_{i}", text=t) for i, t in enumerate(texts) if t]
-
-
 def _empty_summary_report(
     title: str,
     columns: list[jasp.TableColumn],
@@ -123,7 +117,7 @@ def _empty_summary_report(
         title=title,
         columns=columns,
         rows=[],
-        footnotes=_make_footnotes([message], prefix="empty"),
+        footnotes=jasp.make_footnotes([message], prefix="empty"),
     )
     return report
 
@@ -135,7 +129,7 @@ def _error_report(title: str, columns: list[jasp.TableColumn], message: str) -> 
         title=title,
         columns=columns,
         rows=[],
-        footnotes=_make_footnotes([message], prefix="err"),
+        footnotes=jasp.make_footnotes([message], prefix="err"),
     )
     report.callout("analysis_error", message, level="warning", title="Analysis Could Not Be Completed")
     return report
@@ -307,17 +301,17 @@ def _eval_knn_kernel_curve(kernel: str, u: np.ndarray) -> np.ndarray:
 class BoostingRegressionOptions(RegressionBaseOptions):
     """Options for Boosting Regression (`mlRegressionBoosting.qml`)."""
 
-    shrinkage: float = Field(default=0.1, alias="shrinkage")
-    interaction_depth: int = Field(default=1, alias="interactionDepth")
-    min_observations_in_node: int = Field(default=10, alias="minObservationsInNode")
-    bagging_fraction: float = Field(default=50.0, alias="baggingFraction")
-    distance: str = Field(default="gaussian", alias="distance")
-    no_of_trees: int = Field(default=100, alias="noOfTrees")
-    max_trees: int = Field(default=100, alias="maxTrees")
+    shrinkage: jasp.QmlFloat = 0.1
+    interaction_depth: jasp.QmlInt = 1
+    min_observations_in_node: jasp.QmlInt = 10
+    bagging_fraction: jasp.QmlFloat = 50.0
+    distance: jasp.QmlStr = "gaussian"
+    no_of_trees: jasp.QmlInt = 100
+    max_trees: jasp.QmlInt = 100
 
-    out_of_bag_improvement_plot: bool = Field(default=False, alias="outOfBagImprovementPlot")
-    deviance_plot: bool = Field(default=False, alias="deviancePlot")
-    relative_influence_plot: bool = Field(default=False, alias="relativeInfluencePlot")
+    out_of_bag_improvement_plot: jasp.QmlBool = False
+    deviance_plot: jasp.QmlBool = False
+    relative_influence_plot: jasp.QmlBool = False
 
 
 _BOOSTING_LOSS_MAP: dict[str, tuple[str, str]] = {
@@ -566,7 +560,7 @@ def ml_regression_boosting(data: jasp.Dataset, opts: BoostingRegressionOptions) 
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -649,16 +643,16 @@ def ml_regression_boosting(data: jasp.Dataset, opts: BoostingRegressionOptions) 
 class DecisionTreeRegressionOptions(RegressionBaseOptions):
     """Options for Decision Tree Regression (`mlRegressionDecisionTree.qml`)."""
 
-    min_observations_for_split: int = Field(default=20, alias="minObservationsForSplit")
-    min_observations_in_node: int = Field(default=7, alias="minObservationsInNode")
-    interaction_depth: int = Field(default=30, alias="interactionDepth")
-    complexity_parameter: float = Field(default=0.01, alias="complexityParameter")
-    max_complexity_parameter: float = Field(default=1.0, alias="maxComplexityParameter")
+    min_observations_for_split: jasp.QmlInt = 20
+    min_observations_in_node: jasp.QmlInt = 7
+    interaction_depth: jasp.QmlInt = 30
+    complexity_parameter: jasp.QmlFloat = 0.01
+    max_complexity_parameter: jasp.QmlFloat = 1.0
 
-    splits_table: bool = Field(default=False, alias="splitsTable")
-    splits_tree_table: bool = Field(default=True, alias="splitsTreeTable")
-    optim_plot: bool = Field(default=False, alias="optimPlot")
-    decision_tree_plot: bool = Field(default=False, alias="decisionTreePlot")
+    splits_table: jasp.QmlBool = False
+    splits_tree_table: jasp.QmlBool = True
+    optim_plot: jasp.QmlBool = False
+    decision_tree_plot: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -886,7 +880,7 @@ def ml_regression_decision_tree(data: jasp.Dataset, opts: DecisionTreeRegression
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -919,7 +913,7 @@ def ml_regression_decision_tree(data: jasp.Dataset, opts: DecisionTreeRegression
                 jasp.TableColumn(key="improvement", label="Improvement", type="number"),
             ],
             rows=split_rows,
-            footnotes=_make_footnotes(sp_footnotes, prefix="splits"),
+            footnotes=jasp.make_footnotes(sp_footnotes, prefix="splits"),
         )
 
     if opts.optim_plot and not is_manual and fit["alpha_grid"]:
@@ -954,23 +948,18 @@ def ml_regression_decision_tree(data: jasp.Dataset, opts: DecisionTreeRegression
 class KnnRegressionOptions(RegressionBaseOptions):
     """Options for K-Nearest Neighbors Regression (`mlRegressionKnn.qml`)."""
 
-    weights: str = Field(default="rectangular", alias="weights")
-    distance_parameter_manual: float = Field(default=2.0, alias="distanceParameterManual")
-    no_of_nearest_neighbours: int = Field(default=3, alias="noOfNearestNeighbours")
-    max_nearest_neighbors: int = Field(default=10, alias="maxNearestNeighbors")
+    weights: jasp.QmlStr = "rectangular"
+    distance_parameter_manual: jasp.QmlFloat = 2.0
+    no_of_nearest_neighbours: jasp.QmlInt = 3
+    max_nearest_neighbors: jasp.QmlInt = 10
 
-    error_vs_k_plot: bool = Field(default=False, alias="errorVsKPlot")
-    weights_plot: bool = Field(default=False, alias="weightsPlot")
+    error_vs_k_plot: jasp.QmlBool = False
+    weights_plot: jasp.QmlBool = False
 
-    @field_validator("distance_parameter_manual", mode="before")
+    @field_validator("distance_parameter_manual", mode="after")
     @classmethod
-    def _coerce_distance_param(cls, v: Any) -> float:
-        if v is None or v == "":
-            return 2.0
-        try:
-            return max(1.0, float(v))
-        except (TypeError, ValueError):
-            return 2.0
+    def _coerce_distance_param(cls, v: float) -> float:
+        return max(1.0, v)
 
 
 @jasp.step(cache="auto")
@@ -1156,7 +1145,7 @@ def ml_regression_knn(data: jasp.Dataset, opts: KnnRegressionOptions) -> jasp.Re
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -1215,14 +1204,14 @@ def ml_regression_knn(data: jasp.Dataset, opts: KnnRegressionOptions) -> jasp.Re
 class LinearRegressionOptions(RegressionBaseOptions):
     """Options for Linear Regression (`mlRegressionLinear.qml`)."""
 
-    model_optimization: str = Field(default="manual", alias="modelOptimization")
-    weights: str = Field(default="", alias="weights")
-    intercept: bool = Field(default=True, alias="intercept")
+    model_optimization: jasp.QmlStr = "manual"
+    weights: jasp.QmlVar = ""
+    intercept: jasp.QmlBool = True
 
-    coef_table: bool = Field(default=False, alias="coefTable")
-    coef_table_conf_int: bool = Field(default=False, alias="coefTableConfInt")
-    coef_table_conf_int_level: float = Field(default=95.0, alias="coefTableConfIntLevel")
-    formula: bool = Field(default=False, alias="formula")
+    coef_table: jasp.QmlBool = False
+    coef_table_conf_int: jasp.QmlBool = False
+    coef_table_conf_int_level: jasp.QmlCI = 0.95
+    formula: jasp.QmlBool = False
 
 
 @jasp.step(cache="auto")
@@ -1362,7 +1351,7 @@ def ml_regression_linear(data: jasp.Dataset, opts: LinearRegressionOptions) -> j
                 "adj_r_squared": fit["adj_r_squared"],
             }
         ],
-        footnotes=_make_footnotes(list(prep.warnings), prefix="summary"),
+        footnotes=jasp.make_footnotes(list(prep.warnings), prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -1385,7 +1374,7 @@ def ml_regression_linear(data: jasp.Dataset, opts: LinearRegressionOptions) -> j
         p_vals: np.ndarray = fit["p_vals"]
         df_resid: int = fit["df_resid"]
 
-        ci_level = coerce_ci_level(opts.coef_table_conf_int_level, 0.95)
+        ci_level = float(np.clip(opts.coef_table_conf_int_level, 0.50, 0.9999))
         t_crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df_resid)) if df_resid > 0 else float("nan")
 
         cols = [
@@ -1436,7 +1425,7 @@ def ml_regression_linear(data: jasp.Dataset, opts: LinearRegressionOptions) -> j
             title="Regression Coefficients",
             columns=cols,
             rows=rows,
-            footnotes=_make_footnotes(coef_footnotes, prefix="coef"),
+            footnotes=jasp.make_footnotes(coef_footnotes, prefix="coef"),
         )
 
     return report
@@ -1450,33 +1439,33 @@ def ml_regression_linear(data: jasp.Dataset, opts: LinearRegressionOptions) -> j
 class NeuralNetworkRegressionOptions(RegressionBaseOptions):
     """Options for Neural Network Regression (`mlRegressionNeuralNetwork.qml`)."""
 
-    actfct: str = Field(default="sigmoid", alias="actfct")
-    algorithm: str = Field(default="rprop+", alias="algorithm")
-    learning_rate: float = Field(default=0.05, alias="learningRate")
-    loss_function: str = Field(default="sumOfSquares", alias="lossFunction")
-    threshold: float = Field(default=1.0, alias="threshold")
-    max_training_repetitions: int = Field(default=100000, alias="maxTrainingRepetitions")
+    actfct: jasp.QmlStr = "sigmoid"
+    algorithm: jasp.QmlStr = "rprop+"
+    learning_rate: jasp.QmlFloat = 0.05
+    loss_function: jasp.QmlStr = "sumOfSquares"
+    threshold: jasp.QmlFloat = 1.0
+    max_training_repetitions: jasp.QmlInt = 100000
 
-    layers: Any = Field(default_factory=lambda: [{"nodes": 1}], alias="layers")
-    nodes: int = Field(default=1, alias="nodes")
+    layers: Any = Field(default_factory=lambda: [{"nodes": 1}])
+    nodes: jasp.QmlInt = 1
 
-    population_size: int = Field(default=20, alias="populationSize")
-    max_generations: int = Field(default=10, alias="maxGenerations")
-    max_layers: int = Field(default=10, alias="maxLayers")
-    max_nodes: int = Field(default=10, alias="maxNodes")
-    selection_method: str = Field(default="roulette", alias="selectionMethod")
-    candidates: int = Field(default=5, alias="candidates")
-    crossover_method: str = Field(default="uniform", alias="crossoverMethod")
-    mutation_method: str = Field(default="random", alias="mutationMethod")
-    mutation_rate: float = Field(default=10.0, alias="mutationRate")
-    survival_method: str = Field(default="fitness", alias="survivalMethod")
-    elitism: bool = Field(default=True, alias="elitism")
-    elitism_proportion: float = Field(default=10.0, alias="elitismProportion")
+    population_size: jasp.QmlInt = 20
+    max_generations: jasp.QmlInt = 10
+    max_layers: jasp.QmlInt = 10
+    max_nodes: jasp.QmlInt = 10
+    selection_method: jasp.QmlStr = "roulette"
+    candidates: jasp.QmlInt = 5
+    crossover_method: jasp.QmlStr = "uniform"
+    mutation_method: jasp.QmlStr = "random"
+    mutation_rate: jasp.QmlFloat = 10.0
+    survival_method: jasp.QmlStr = "fitness"
+    elitism: jasp.QmlBool = True
+    elitism_proportion: jasp.QmlFloat = 10.0
 
-    coefficients_table: bool = Field(default=False, alias="coefficientsTable")
-    mean_squared_error_plot: bool = Field(default=False, alias="meanSquaredErrorPlot")
-    activation_function_plot: bool = Field(default=False, alias="activationFunctionPlot")
-    network_graph: bool = Field(default=False, alias="networkGraph")
+    coefficients_table: jasp.QmlBool = False
+    mean_squared_error_plot: jasp.QmlBool = False
+    activation_function_plot: jasp.QmlBool = False
+    network_graph: jasp.QmlBool = False
 
 
 _NN_ACT_INFO: dict[str, tuple[str, str]] = {
@@ -1926,7 +1915,7 @@ def ml_regression_neural_network(data: jasp.Dataset, opts: NeuralNetworkRegressi
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -1957,7 +1946,7 @@ def ml_regression_neural_network(data: jasp.Dataset, opts: NeuralNetworkRegressi
                 jasp.TableColumn(key="weight", label="Weight", type="number"),
             ],
             rows=weight_rows,
-            footnotes=_make_footnotes(
+            footnotes=jasp.make_footnotes(
                 [f"The weights are inputs for the {fit['act_label']} activation function."],
                 prefix="nn_w",
             ),
@@ -2014,15 +2003,15 @@ def ml_regression_neural_network(data: jasp.Dataset, opts: NeuralNetworkRegressi
 class RandomForestRegressionOptions(RegressionBaseOptions):
     """Options for Random Forest Regression (`mlRegressionRandomForest.qml`)."""
 
-    bagging_fraction: float = Field(default=50.0, alias="baggingFraction")
-    no_of_predictors: str = Field(default="auto", alias="noOfPredictors")
-    number_of_predictors: int = Field(default=1, alias="numberOfPredictors")
-    no_of_trees: int = Field(default=100, alias="noOfTrees")
-    max_trees: int = Field(default=100, alias="maxTrees")
+    bagging_fraction: jasp.QmlFloat = 50.0
+    no_of_predictors: jasp.QmlStr = "auto"
+    number_of_predictors: jasp.QmlInt = 1
+    no_of_trees: jasp.QmlInt = 100
+    max_trees: jasp.QmlInt = 100
 
-    trees_vs_model_error_plot: bool = Field(default=False, alias="treesVsModelErrorPlot")
-    accuracy_decrease_plot: bool = Field(default=False, alias="accuracyDecreasePlot")
-    purity_increase_plot: bool = Field(default=False, alias="purityIncreasePlot")
+    trees_vs_model_error_plot: jasp.QmlBool = False
+    accuracy_decrease_plot: jasp.QmlBool = False
+    purity_increase_plot: jasp.QmlBool = False
 
 
 def _rf_tree_checkpoints(n_max: int) -> list[int]:
@@ -2277,7 +2266,7 @@ def ml_regression_random_forest(data: jasp.Dataset, opts: RandomForestRegression
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -2345,26 +2334,26 @@ def ml_regression_random_forest(data: jasp.Dataset, opts: RandomForestRegression
 class RegularizedRegressionOptions(RegressionBaseOptions):
     """Options for Regularized Linear Regression (`mlRegressionRegularized.qml`)."""
 
-    model_optimization: str = Field(default="optMin", alias="modelOptimization")
-    opt_min: bool = Field(default=True, alias="optMin")
-    opt_1se: bool = Field(default=False, alias="opt1SE")
+    model_optimization: jasp.QmlStr = "optMin"
+    opt_min: jasp.QmlBool = True
+    opt_1se: jasp.QmlBool = Field(default=False, alias="opt1SE")
 
-    weights: str = Field(default="", alias="weights")
-    intercept: bool = Field(default=True, alias="intercept")
-    penalty: str = Field(default="lasso", alias="penalty")
-    alpha: float = Field(default=0.5, alias="alpha")
-    convergence_threshold: float = Field(default=1e-7, alias="convergenceThreshold")
-    lambda_val: float = Field(default=1.0, alias="lambda")
+    weights: jasp.QmlVar = ""
+    intercept: jasp.QmlBool = True
+    penalty: jasp.QmlStr = "lasso"
+    alpha: jasp.QmlFloat = 0.5
+    convergence_threshold: jasp.QmlFloat = 1e-7
+    lambda_val: jasp.QmlFloat = Field(default=1.0, alias="lambda")
 
-    coef_table: bool = Field(default=False, alias="coefTable")
-    coef_table_conf_int: bool = Field(default=False, alias="coefTableConfInt")
-    coef_table_conf_int_level: float = Field(default=95.0, alias="coefTableConfIntLevel")
-    formula: bool = Field(default=False, alias="formula")
+    coef_table: jasp.QmlBool = False
+    coef_table_conf_int: jasp.QmlBool = False
+    coef_table_conf_int_level: jasp.QmlCI = 0.95
+    formula: jasp.QmlBool = False
 
-    variable_trace: bool = Field(default=False, alias="variableTrace")
-    variable_trace_legend: bool = Field(default=True, alias="variableTraceLegend")
-    lambda_evaluation: bool = Field(default=False, alias="lambdaEvaluation")
-    lambda_evaluation_legend: bool = Field(default=True, alias="lambdaEvaluationLegend")
+    variable_trace: jasp.QmlBool = False
+    variable_trace_legend: jasp.QmlBool = True
+    lambda_evaluation: jasp.QmlBool = False
+    lambda_evaluation_legend: jasp.QmlBool = True
 
 
 _PENALTY_LABELS: dict[str, str] = {
@@ -2741,7 +2730,7 @@ def ml_regression_regularized(data: jasp.Dataset, opts: RegularizedRegressionOpt
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -2785,7 +2774,7 @@ def ml_regression_regularized(data: jasp.Dataset, opts: RegularizedRegressionOpt
                 jasp.TableColumn(key="estimate", label="Coefficient (\u03b2)", type="number"),
             ],
             rows=rows,
-            footnotes=_make_footnotes(coef_footnotes, prefix="coef"),
+            footnotes=jasp.make_footnotes(coef_footnotes, prefix="coef"),
         )
 
     if opts.variable_trace:
@@ -2831,17 +2820,17 @@ def ml_regression_regularized(data: jasp.Dataset, opts: RegularizedRegressionOpt
 class SvmRegressionOptions(RegressionBaseOptions):
     """Options for Support Vector Machine Regression (`mlRegressionSvm.qml`)."""
 
-    weights: str = Field(default="linear", alias="weights")
-    degree: float = Field(default=3.0, alias="degree")
-    gamma: float = Field(default=1.0, alias="gamma")
-    complexity_parameter: float = Field(default=0.0, alias="complexityParameter")
-    tolerance: float = Field(default=0.001, alias="tolerance")
-    epsilon: float = Field(default=0.01, alias="epsilon")
-    cost: float = Field(default=1.0, alias="cost")
-    max_cost: float = Field(default=5.0, alias="maxCost")
+    weights: jasp.QmlStr = "linear"
+    degree: jasp.QmlFloat = 3.0
+    gamma: jasp.QmlFloat = 1.0
+    complexity_parameter: jasp.QmlFloat = 0.0
+    tolerance: jasp.QmlFloat = 0.001
+    epsilon: jasp.QmlFloat = 0.01
+    cost: jasp.QmlFloat = 1.0
+    max_cost: jasp.QmlFloat = 5.0
 
-    support_vectors_table: bool = Field(default=False, alias="supportVectorsTable")
-    optim_plot: bool = Field(default=False, alias="optimPlot")
+    support_vectors_table: jasp.QmlBool = False
+    optim_plot: jasp.QmlBool = False
 
 
 _SVM_KERNEL_MAP: dict[str, tuple[str, str]] = {
@@ -3049,7 +3038,7 @@ def ml_regression_svm(data: jasp.Dataset, opts: SvmRegressionOptions) -> jasp.Re
         title=title,
         columns=summary_cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, prefix="summary"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="summary"),
     )
 
     add_regression_common_outputs(
@@ -3099,7 +3088,7 @@ def ml_regression_svm(data: jasp.Dataset, opts: SvmRegressionOptions) -> jasp.Re
             title="Support Vectors",
             columns=sv_cols,
             rows=sv_rows,
-            footnotes=_make_footnotes(sv_footnotes, prefix="sv"),
+            footnotes=jasp.make_footnotes(sv_footnotes, prefix="sv"),
         )
 
     if opts.optim_plot and not is_manual and fit["cost_grid"]:

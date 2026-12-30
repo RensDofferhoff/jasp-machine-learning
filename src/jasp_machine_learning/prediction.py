@@ -6,16 +6,11 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 
 import jasp
 
-from ._common import (
-    coerce_single_str,
-    coerce_str_list,
-    compute_additive_explanations,
-    unwrap_qml,
-)
+from ._common import compute_additive_explanations
 from ._model_artifact import (
     TrainedModelArtifact,
     deserialize_model_from_dataset,
@@ -30,46 +25,26 @@ from ._model_artifact import (
 # ---------------------------------------------------------------------------
 
 
-class MLPredictionOptions(BaseModel):
+class MLPredictionOptions(jasp.OptionsModel):
     """Options for multi-dataset `mlPrediction`."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    predictors: list[str] = Field(default_factory=list, alias="predictors")
-    predictions_table: bool = Field(default=True, alias="predictionsTable")
-    from_index: int = Field(default=1, alias="fromIndex")
-    to_index: int = Field(default=20, alias="toIndex")
-    predictions_table_features: bool = Field(default=False, alias="predictionsTableFeatures")
-    table_shap: bool = Field(default=False, alias="tableShap")
+    predictors: jasp.QmlVars = Field(default_factory=list)
+    predictions_table: jasp.QmlBool = True
+    from_index: jasp.QmlInt = 1
+    to_index: jasp.QmlInt = 20
+    predictions_table_features: jasp.QmlBool = False
+    table_shap: jasp.QmlBool = False
 
     # ExportResults.qml controls
-    add_predictions: bool = Field(default=False, alias="addPredictions")
-    predictions_column: str = Field(default="", alias="predictionsColumn")
-    add_probabilities: bool = Field(default=False, alias="addProbabilities")
-    add_soft_memberships: bool = Field(default=False, alias="addSoftMemberships")
-    soft_memberships_column: str = Field(default="", alias="softMembershipsColumn")
-    add_tsne_coordinates: bool = Field(default=False, alias="addTsneCoordinates")
-    tsne_coordinates_column: str = Field(default="", alias="tsneCoordinatesColumn")
-    save_model: bool = Field(default=False, alias="saveModel")
-    save_model_title: str = Field(default="", alias="saveModelTitle")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _unwrap_all(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = {k: unwrap_qml(v) for k, v in data.items()}
-        if "predictors" in out:
-            out["predictors"] = coerce_str_list(out["predictors"])
-        for key in (
-            "predictionsColumn",
-            "softMembershipsColumn",
-            "tsneCoordinatesColumn",
-            "saveModelTitle",
-        ):
-            if key in out:
-                out[key] = coerce_single_str(out[key])
-        return out
+    add_predictions: jasp.QmlBool = False
+    predictions_column: jasp.QmlStr = ""
+    add_probabilities: jasp.QmlBool = False
+    add_soft_memberships: jasp.QmlBool = False
+    soft_memberships_column: jasp.QmlStr = ""
+    add_tsne_coordinates: jasp.QmlBool = False
+    tsne_coordinates_column: jasp.QmlStr = ""
+    save_model: jasp.QmlBool = False
+    save_model_title: jasp.QmlStr = ""
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +69,6 @@ _KNOWN_HP_COLUMNS: list[tuple[str, str, str]] = [
     ("Hidden Layers", "Hidden Layers", "int"),
     ("Nodes", "Nodes", "int"),
 ]
-
-
-def _make_footnotes(notes: list[str] | None, prefix: str = "fn") -> list[jasp.Footnote]:
-    if not notes:
-        return []
-    return [jasp.Footnote(id=f"{prefix}_{i}", text=str(t)) for i, t in enumerate(notes) if t]
 
 
 def _clean_num(val: Any) -> float | None:
@@ -175,7 +144,7 @@ def _add_loaded_model_summary_table(
         title=f"Loaded Model: {purpose}",
         columns=cols,
         rows=[row],
-        footnotes=_make_footnotes(footnotes, "loaded_model"),
+        footnotes=jasp.make_footnotes(footnotes, prefix="loaded_model"),
     )
 
 
@@ -471,7 +440,7 @@ def ml_prediction(
             title="Additive Explanations for Predictions of New Data",
             columns=shap_cols,
             rows=shap_rows,
-            footnotes=_make_footnotes(bg_notes, "shap_pred"),
+            footnotes=jasp.make_footnotes(bg_notes, prefix="shap_pred"),
         )
 
     # Exports targeting the `"data"` slot

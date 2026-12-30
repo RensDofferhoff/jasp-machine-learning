@@ -7,7 +7,7 @@ from typing import Any, Callable, Literal
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field
 from sklearn.metrics import log_loss, roc_auc_score, roc_curve
 from sklearn.model_selection import KFold, LeaveOneOut, StratifiedKFold, train_test_split
 
@@ -28,76 +28,14 @@ from ._model_artifact import (
 # ---------------------------------------------------------------------------
 
 
-def unwrap_qml(val: Any) -> Any:
-    """Recursively unwrap JASP QML `{value, types}` / `{value, optionKey}` envelopes."""
-    if isinstance(val, dict):
-        if "value" in val and set(val.keys()).issubset({"value", "types", "optionKey", "scale"}):
-            return unwrap_qml(val["value"])
-        return {k: unwrap_qml(v) for k, v in val.items()}
-    if isinstance(val, list):
-        return [unwrap_qml(v) for v in val]
-    return val
-
-
-def coerce_single_str(val: Any) -> str:
-    val = unwrap_qml(val)
-    if val is None:
-        return ""
-    if isinstance(val, list):
-        for item in val:
-            s = coerce_single_str(item)
-            if s:
-                return s
-        return ""
-    return str(val).strip()
-
-
-def coerce_str_list(val: Any) -> list[str]:
-    val = unwrap_qml(val)
-    if val is None or val == "":
-        return []
-    if isinstance(val, str):
-        return [val] if val.strip() else []
-    if isinstance(val, list):
-        out: list[str] = []
-        for item in val:
-            s = coerce_single_str(item)
-            if s:
-                out.append(s)
-        return out
-    return [str(val)]
-
-
 def coerce_percent_fraction(val: Any, default: float = 0.20) -> float:
-    """Normalize JASP `PercentField` values (accepts both 20 and 0.20)."""
-    val = unwrap_qml(val)
-    if val is None or val == "":
-        return default
-    try:
-        x = float(val)
-    except (TypeError, ValueError):
-        return default
-    if x > 1.0:
-        x = x / 100.0
-    return float(np.clip(x, 0.05, 0.95))
-
-
-def coerce_ci_level(val: Any, default: float = 0.95) -> float:
-    val = unwrap_qml(val)
-    if val is None or val == "":
-        return default
-    try:
-        x = float(val)
-    except (TypeError, ValueError):
-        return default
-    if x > 1.0:
-        x = x / 100.0
-    return float(np.clip(x, 0.50, 0.9999))
+    """Normalize JASP `PercentField` values (accepts both 20 and 0.20) and clamp into `[0.05, 0.95]`."""
+    return float(np.clip(jasp.qml.normalize_proportion(val, default), 0.05, 0.95))
 
 
 def coerce_layers(val: Any) -> list[int]:
     """Coerce QML `ComponentsList` `layers` (e.g., `[{'nodes': 5}]` or `[5, 3]`) into `list[int]`."""
-    val = unwrap_qml(val)
+    val = jasp.qml.unwrap_qml(val)
     if not val:
         return [1]
     if isinstance(val, (int, float)):
@@ -107,7 +45,7 @@ def coerce_layers(val: Any) -> list[int]:
         for item in val:
             if isinstance(item, dict):
                 n = item.get("nodes", 1)
-                out.append(max(1, int(float(unwrap_qml(n)))))
+                out.append(max(1, int(float(jasp.qml.unwrap_qml(n)))))
             else:
                 try:
                     out.append(max(1, int(float(item))))
@@ -126,83 +64,59 @@ def effective_seed(set_seed: bool, seed: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-class BaseMLOptions(BaseModel):
+class BaseMLOptions(jasp.OptionsModel):
     """Base options shared by all Machine Learning analyses."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    predictors: list[str] = Field(default_factory=list, alias="predictors")
-    scale_variables: bool = Field(default=True, alias="scaleVariables")
-    set_seed: bool = Field(default=False, alias="setSeed")
-    seed: int = Field(default=1, alias="seed")
+    predictors: jasp.QmlVars = Field(default_factory=list)
+    scale_variables: jasp.QmlBool = True
+    set_seed: jasp.QmlBool = False
+    seed: jasp.QmlInt = 1
 
     # ExportResults.qml shared controls
-    add_predictions: bool = Field(default=False, alias="addPredictions")
-    predictions_column: str = Field(default="", alias="predictionsColumn")
-    add_probabilities: bool = Field(default=False, alias="addProbabilities")
-    add_soft_memberships: bool = Field(default=False, alias="addSoftMemberships")
-    soft_memberships_column: str = Field(default="", alias="softMembershipsColumn")
-    add_tsne_coordinates: bool = Field(default=False, alias="addTsneCoordinates")
-    tsne_coordinates_column: str = Field(default="", alias="tsneCoordinatesColumn")
-    save_model: bool = Field(default=False, alias="saveModel")
-    save_model_title: str = Field(default="", alias="saveModelTitle")
+    add_predictions: jasp.QmlBool = False
+    predictions_column: jasp.QmlStr = ""
+    add_probabilities: jasp.QmlBool = False
+    add_soft_memberships: jasp.QmlBool = False
+    soft_memberships_column: jasp.QmlStr = ""
+    add_tsne_coordinates: jasp.QmlBool = False
+    tsne_coordinates_column: jasp.QmlStr = ""
+    save_model: jasp.QmlBool = False
+    save_model_title: jasp.QmlStr = ""
 
     # Common radio/model optimization control
-    model_optimization: str = Field(default="optimized", alias="modelOptimization")
-    manual: bool = Field(default=False, alias="manual")
-    optimized: bool = Field(default=False, alias="optimized")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _unwrap_all(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = {k: unwrap_qml(v) for k, v in data.items()}
-        if "predictors" in out:
-            out["predictors"] = coerce_str_list(out["predictors"])
-        for str_key in (
-            "target",
-            "weights",
-            "testSetIndicatorVariable",
-            "testIndicatorColumn",
-            "predictionsColumn",
-            "softMembershipsColumn",
-            "tsneCoordinatesColumn",
-            "saveModelTitle",
-        ):
-            if str_key in out:
-                out[str_key] = coerce_single_str(out[str_key])
-        return out
+    model_optimization: jasp.QmlStr = "optimized"
+    manual: jasp.QmlBool = False
+    optimized: jasp.QmlBool = False
 
 
 class SupervisedBaseOptions(BaseMLOptions):
     """Shared options for all 17 supervised Regression & Classification analyses."""
 
-    target: str = Field(default="", alias="target")
+    target: jasp.QmlVar = ""
 
     # DataSplit.qml
-    holdout_data: str = Field(default="holdoutManual", alias="holdoutData")
-    holdout_manual: bool = Field(default=True, alias="holdoutManual")
-    test_data_manual: float = Field(default=20.0, alias="testDataManual")
-    add_indicator: bool = Field(default=False, alias="addIndicator")
-    test_indicator_column: str = Field(default="", alias="testIndicatorColumn")
-    test_set_indicator: bool = Field(default=False, alias="testSetIndicator")
-    test_set_indicator_variable: str = Field(default="", alias="testSetIndicatorVariable")
-    model_valid: str = Field(default="validationManual", alias="modelValid")
-    validation_manual: bool = Field(default=True, alias="validationManual")
-    validation_data_manual: float = Field(default=20.0, alias="validationDataManual")
-    validation_k_fold: bool = Field(default=False, alias="validationKFold")
-    no_of_folds: int = Field(default=5, alias="noOfFolds")
-    validation_leave_one_out: bool = Field(default=False, alias="validationLeaveOneOut")
+    holdout_data: jasp.QmlStr = "holdoutManual"
+    holdout_manual: jasp.QmlBool = True
+    test_data_manual: jasp.QmlFloat = 20.0
+    add_indicator: jasp.QmlBool = False
+    test_indicator_column: jasp.QmlStr = ""
+    test_set_indicator: jasp.QmlBool = False
+    test_set_indicator_variable: jasp.QmlVar = ""
+    model_valid: jasp.QmlStr = "validationManual"
+    validation_manual: jasp.QmlBool = True
+    validation_data_manual: jasp.QmlFloat = 20.0
+    validation_k_fold: jasp.QmlBool = False
+    no_of_folds: jasp.QmlInt = 5
+    validation_leave_one_out: jasp.QmlBool = False
 
     # Shared tables & plots
-    validation_measures: bool = Field(default=False, alias="validationMeasures")
-    feature_importance_table: bool = Field(default=False, alias="featureImportanceTable")
-    feature_importance_permutations: int = Field(default=50, alias="featureImportancePermutations")
-    table_shap: bool = Field(default=False, alias="tableShap")
-    from_index: int = Field(default=1, alias="fromIndex")
-    to_index: int = Field(default=5, alias="toIndex")
-    data_split_plot: bool = Field(default=False, alias="dataSplitPlot")
+    validation_measures: jasp.QmlBool = False
+    feature_importance_table: jasp.QmlBool = False
+    feature_importance_permutations: jasp.QmlInt = 50
+    table_shap: jasp.QmlBool = False
+    from_index: jasp.QmlInt = 1
+    to_index: jasp.QmlInt = 5
+    data_split_plot: jasp.QmlBool = False
 
     def test_fraction(self) -> float:
         return coerce_percent_fraction(self.test_data_manual, 0.20)
@@ -214,67 +128,63 @@ class SupervisedBaseOptions(BaseMLOptions):
 class RegressionBaseOptions(SupervisedBaseOptions):
     """Shared options for all 8 supervised Regression analyses."""
 
-    target: str = jasp.Var(alias="target", min_numeric_levels=1)
-    predicted_performance_plot: bool = Field(default=False, alias="predictedPerformancePlot")
+    target: jasp.QmlVar = jasp.Var(min_numeric_levels=1)
+    predicted_performance_plot: jasp.QmlBool = False
 
 
 class ClassificationBaseOptions(SupervisedBaseOptions):
     """Shared options for all 9 supervised Classification analyses."""
 
-    target: str = jasp.Var(alias="target", min_levels=2)
-    confusion_table: bool = Field(default=False, alias="confusionTable")
-    confusion_proportions: bool = Field(default=False, alias="confusionProportions")
-    confusion_transpose: bool = Field(default=False, alias="confusionTranspose")
-    class_proportions_table: bool = Field(default=False, alias="classProportionsTable")
-    roc_curve: bool = Field(default=False, alias="rocCurve")
-    andrews_curve: bool = Field(default=False, alias="andrewsCurve")
-    decision_boundary: bool = Field(default=False, alias="decisionBoundary")
-    legend_shown: bool = Field(default=True, alias="legendShown")
-    points_shown: bool = Field(default=True, alias="pointsShown")
+    target: jasp.QmlVar = jasp.Var(min_levels=2)
+    confusion_table: jasp.QmlBool = False
+    confusion_proportions: jasp.QmlBool = False
+    confusion_transpose: jasp.QmlBool = False
+    class_proportions_table: jasp.QmlBool = False
+    roc_curve: jasp.QmlBool = False
+    andrews_curve: jasp.QmlBool = False
+    decision_boundary: jasp.QmlBool = False
+    legend_shown: jasp.QmlBool = True
+    points_shown: jasp.QmlBool = True
 
 
 class ClusteringBaseOptions(BaseMLOptions):
     """Shared options for all 6 unsupervised Clustering analyses."""
 
-    predictors: list[str] = jasp.Vars(alias="predictors", min_numeric_levels=1)
-    manual_number_of_clusters: int = Field(default=3, alias="manualNumberOfClusters")
-    model_optimization_method: str = Field(default="bic", alias="modelOptimizationMethod")
-    max_number_of_clusters: int = Field(default=10, alias="maxNumberOfClusters")
+    predictors: jasp.QmlVars = jasp.Vars(min_numeric_levels=1)
+    manual_number_of_clusters: jasp.QmlInt = 3
+    model_optimization_method: jasp.QmlStr = "bic"
+    max_number_of_clusters: jasp.QmlInt = 10
 
     # Common clustering tables
-    table_cluster_information: bool = Field(default=False, alias="tableClusterInformation")
-    table_cluster_information_within_ss: bool = Field(
+    table_cluster_information: jasp.QmlBool = False
+    table_cluster_information_within_ss: jasp.QmlBool = Field(
         default=True, alias="tableClusterInformationWithinSumOfSquares"
     )
-    table_cluster_information_silhouette: bool = Field(
+    table_cluster_information_silhouette: jasp.QmlBool = Field(
         default=True, alias="tableClusterInformationSilhouetteScore"
     )
-    table_cluster_information_centroids: bool = Field(
-        default=False, alias="tableClusterInformationCentroids"
-    )
-    table_cluster_information_between_ss: bool = Field(
+    table_cluster_information_centroids: jasp.QmlBool = False
+    table_cluster_information_between_ss: jasp.QmlBool = Field(
         default=False, alias="tableClusterInformationBetweenSumOfSquares"
     )
-    table_cluster_information_total_ss: bool = Field(
+    table_cluster_information_total_ss: jasp.QmlBool = Field(
         default=False, alias="tableClusterInformationTotalSumOfSquares"
     )
-    validation_measures: bool = Field(default=False, alias="validationMeasures")
-    table_cluster_means: bool = Field(default=False, alias="tableClusterMeans")
+    validation_measures: jasp.QmlBool = False
+    table_cluster_means: jasp.QmlBool = False
 
     # Common clustering plots
-    elbow_method_plot: bool = Field(default=False, alias="elbowMethodPlot")
-    tsne_cluster_plot: bool = Field(default=False, alias="tsneClusterPlot")
-    tsne_cluster_plot_labels: bool = Field(default=False, alias="tsneClusterPlotLabels")
-    tsne_cluster_plot_legend: bool = Field(default=False, alias="tsneClusterPlotLegend")
-    matrix_plot: bool = Field(default=False, alias="matrixPlot")
-    add_ellips: bool = Field(default=False, alias="addEllips")
-    cluster_mean_plot: bool = Field(default=False, alias="clusterMeanPlot")
-    cluster_mean_plot_bar_plot: bool = Field(default=False, alias="clusterMeanPlotBarPlot")
-    cluster_mean_plot_single_figure: bool = Field(default=False, alias="clusterMeanPlotSingleFigure")
-    cluster_density_plot: bool = Field(default=False, alias="clusterDensityPlot")
-    cluster_density_plot_single_figure: bool = Field(
-        default=False, alias="clusterDensityPlotSingleFigure"
-    )
+    elbow_method_plot: jasp.QmlBool = False
+    tsne_cluster_plot: jasp.QmlBool = False
+    tsne_cluster_plot_labels: jasp.QmlBool = False
+    tsne_cluster_plot_legend: jasp.QmlBool = False
+    matrix_plot: jasp.QmlBool = False
+    add_ellips: jasp.QmlBool = False
+    cluster_mean_plot: jasp.QmlBool = False
+    cluster_mean_plot_bar_plot: jasp.QmlBool = False
+    cluster_mean_plot_single_figure: jasp.QmlBool = False
+    cluster_density_plot: jasp.QmlBool = False
+    cluster_density_plot_single_figure: jasp.QmlBool = False
 
 
 # ---------------------------------------------------------------------------
