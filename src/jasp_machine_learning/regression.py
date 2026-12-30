@@ -20,6 +20,7 @@ from sklearn.svm import SVR
 from sklearn.tree import DecisionTreeRegressor
 
 import jasp
+from jasp_stats import safe_mean, safe_std
 
 from ._common import (
     PreparedSupervisedData,
@@ -2482,11 +2483,10 @@ def _fit_regularized_step(
                 tol=tol,
             )
             fold_mses[f_i] = _mse(y_fit[va_i], m_f.predict(X_fit[va_i]))
-        cv_mse[i] = float(np.mean(fold_mses))
+        cv_mse[i] = safe_mean(fold_mses)
         if fold_mses.size > 1:
-            fm_scale = float(np.max(np.abs(fold_mses)))
-            fm_std = fm_scale * float(np.std(fold_mses / fm_scale, ddof=1)) if (fm_scale > 0.0 and math.isfinite(fm_scale)) else 0.0
-            cv_se[i] = fm_std / math.sqrt(fold_mses.size)
+            fm_std = safe_std(fold_mses, ddof=1)
+            cv_se[i] = (fm_std / math.sqrt(fold_mses.size)) if math.isfinite(fm_std) else 0.0
         else:
             cv_se[i] = 0.0
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import pickle
 import zlib
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ import numpy as np
 import polars as pl
 
 import jasp
+from jasp_stats import safe_mean_and_std
 
 JASP_ML_FORMAT = "jasp-ml-model-v1"
 _MAX_BACKGROUND_ROWS = 100
@@ -64,11 +66,9 @@ def fit_feature_schema(
             lvls = list(factor_levels_map.get(name, []))
             if not lvls:
                 seen: list[str] = []
-                for v in df_train.get_column(name).to_list():
-                    if v is not None:
-                        s = str(v)
-                        if s not in seen:
-                            seen.append(s)
+                for s in jasp.series_to_factor_labels(df_train.get_column(name)):
+                    if s is not None and s not in seen:
+                        seen.append(s)
                 lvls = seen
             categories[name] = lvls
             used_lvls = lvls[1:] if (drop_first and len(lvls) > 1) else lvls
@@ -79,12 +79,11 @@ def fit_feature_schema(
                 col_idx += 1
             col_groups.append(group)
         else:
-            vals = df_train.get_column(name).cast(pl.Float64).to_numpy()
+            vals = jasp.series_to_numeric(df_train.get_column(name)).fill_null(float("nan")).to_numpy()
             finite = vals[np.isfinite(vals)]
             if scale_variables and finite.size > 0:
-                mean = float(np.mean(finite))
-                std = float(np.std(finite, ddof=1)) if finite.size > 1 else 1.0
-                if not np.isfinite(std) or std <= 1e-12:
+                mean, std = safe_mean_and_std(finite, ddof=1)
+                if not math.isfinite(std) or std <= 1e-12:
                     std = 1.0
                 numeric_means[name] = mean
                 numeric_stds[name] = std
@@ -127,7 +126,7 @@ def transform_raw_dataframe(
         if is_cat:
             lvls = categories.get(name, [])
             used_lvls = lvls[1:] if (drop_first and len(lvls) > 1) else lvls
-            col_vals = ["" if v is None else str(v) for v in df_raw.get_column(name).to_list()]
+            col_vals = ["" if v is None else v for v in jasp.series_to_factor_labels(df_raw.get_column(name))]
             if not used_lvls:
                 continue
             mat = np.zeros((n, len(used_lvls)), dtype=np.float64)
@@ -138,7 +137,7 @@ def transform_raw_dataframe(
                     mat[i, k] = 1.0
             blocks.append(mat)
         else:
-            arr = df_raw.get_column(name).cast(pl.Float64).to_numpy().astype(np.float64, copy=True)
+            arr = jasp.series_to_numeric(df_raw.get_column(name)).fill_null(float("nan")).to_numpy().astype(np.float64, copy=True)
             if scaled and name in numeric_means:
                 arr = (arr - float(numeric_means[name])) / float(numeric_stds.get(name, 1.0))
             blocks.append(arr.reshape(-1, 1))

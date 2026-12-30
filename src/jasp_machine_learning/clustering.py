@@ -30,11 +30,13 @@ from sklearn.mixture import GaussianMixture
 from sklearn.neighbors import NearestNeighbors
 
 import jasp
+from jasp_stats import safe_corrcoef_pair, safe_mean_and_std
 
 from ._common import (
     ClusteringBaseOptions,
     PreparedClusteringData,
     effective_seed,
+    prepare_clustering_data,
 )
 from ._plots import (
     plot_cluster_densities,
@@ -395,10 +397,7 @@ def _step_compute_validation_metrics(X: np.ndarray, labels: np.ndarray) -> dict[
 
     # Pearson's gamma: correlation between pairwise distance and between-cluster indicator (0=same, 1=different)
     diff_ind = diff_mask.astype(np.float64)
-    if np.std(d_vec) > 1e-15 and np.std(diff_ind) > 1e-15:
-        pg = _safe_float(np.corrcoef(d_vec, diff_ind)[0, 1])
-    else:
-        pg = None
+    pg = _safe_float(safe_corrcoef_pair(d_vec, diff_ind))
 
     return {
         "computable": True,
@@ -2024,10 +2023,9 @@ def _emit_shared_clustering_report(
             row_m: dict[str, Any] = {"cluster": clbl}
             for j in range(len(prep.predictor_names)):
                 if sub_X.shape[0] > 0:
-                    row_m[f"mean_{j}"] = _safe_float(np.mean(sub_X[:, j]))
-                    row_m[f"sd_{j}"] = (
-                        _safe_float(np.std(sub_X[:, j], ddof=1)) if sub_X.shape[0] > 1 else None
-                    )
+                    mu_j, sd_j = safe_mean_and_std(sub_X[:, j], ddof=1)
+                    row_m[f"mean_{j}"] = _safe_float(mu_j)
+                    row_m[f"sd_{j}"] = _safe_float(sd_j) if sub_X.shape[0] > 1 else None
                 else:
                     row_m[f"mean_{j}"] = None
                     row_m[f"sd_{j}"] = None
@@ -2195,58 +2193,8 @@ def _prepare_clustering_data_safe(
     data: jasp.Dataset,
     opts: _ClusteringOptions,
 ) -> PreparedClusteringData:
-    """Project, clean, and optionally Z-score scale numeric clustering features.
-
-    Handles both `jasp-table-v3` view manifests (where `base_row_ids()` returns base row IDs)
-    and plain dataset manifests (where `base_row_ids()` returns `None`).
-    """
-    pred_toks = [c for c in opts.predictors if c]
-    if len(pred_toks) < 2:
-        raise ValueError("Please provide at least 2 features.")
-
-    sub = data.select(pred_toks)
-    df = sub.to_polars()
-    n_total = df.height
-    raw_rids = sub.base_row_ids()
-    base_rids = (
-        np.arange(n_total, dtype=np.int64)
-        if raw_rids is None
-        else np.asarray(raw_rids, dtype=np.int64)
-    )
-    pred_disps = [data.display_name(c) for c in pred_toks]
-
-    cols: list[np.ndarray] = []
-    mask = np.ones(n_total, dtype=bool)
-    for tok in pred_toks:
-        arr = df.get_column(tok).cast(pl.Float64).to_numpy()
-        mask &= np.isfinite(arr)
-        cols.append(arr)
-
-    keep = np.flatnonzero(mask)
-    if keep.size < 3:
-        raise ValueError(
-            f"Not enough complete observations ({keep.size}) after removing missing values (need at least 3)."
-        )
-
-    X_raw = np.column_stack([c[keep] for c in cols]).astype(np.float64)
-    if opts.scale_variables:
-        means = np.mean(X_raw, axis=0)
-        stds = np.std(X_raw, axis=0, ddof=1)
-        stds = np.where(np.isfinite(stds) & (stds > 1e-12), stds, 1.0)
-        X = (X_raw - means) / stds
-    else:
-        X = X_raw.copy()
-
-    return PreparedClusteringData(
-        predictor_tokens=pred_toks,
-        predictor_names=pred_disps,
-        n_total_rows=n_total,
-        n_complete=int(keep.size),
-        complete_base_row_ids=base_rids[keep],
-        X=X,
-        X_raw=X_raw,
-        scaled=opts.scale_variables,
-    )
+    """Delegate to `prepare_clustering_data` (handles view & dataset manifests safely)."""
+    return prepare_clustering_data(data, opts)
 
 
 def _prepare_or_empty(

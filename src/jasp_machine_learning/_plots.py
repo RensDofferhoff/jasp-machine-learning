@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 import altair as alt
 import numpy as np
 import polars as pl
 from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
-from scipy.stats import gaussian_kde
 from sklearn.neighbors import KNeighborsClassifier
+
+from jasp_graphs import fft_gaussian_kde
+from jasp_stats import safe_mean_and_std, safe_std
 
 alt.data_transformers.disable_max_rows()
 
@@ -235,9 +238,12 @@ def plot_decision_boundary(
     grid = np.column_stack([xx.ravel(), yy.ravel()])
 
     # Fit 2D classifier on standardized 2D coords
-    mu = np.mean(X_train_2d, axis=0)
-    sd = np.std(X_train_2d, axis=0, ddof=1)
-    sd = np.where(sd > 1e-12, sd, 1.0)
+    mu = np.empty(2, dtype=np.float64)
+    sd = np.empty(2, dtype=np.float64)
+    for j in range(2):
+        mj, sj = safe_mean_and_std(X_train_2d[:, j], ddof=1)
+        mu[j] = mj
+        sd[j] = sj if (math.isfinite(sj) and sj > 1e-12) else 1.0
     X_tr_s = (X_train_2d - mu) / sd
     grid_s = (grid - mu) / sd
 
@@ -699,8 +705,8 @@ def plot_cluster_means(
             vals = col[cl_arr == cname]
             if vals.size == 0:
                 continue
-            m = float(np.mean(vals))
-            se = float(np.std(vals, ddof=1) / np.sqrt(vals.size)) if vals.size > 1 else 0.0
+            m, sd_v = safe_mean_and_std(vals, ddof=1)
+            se = float(sd_v / math.sqrt(vals.size)) if (vals.size > 1 and math.isfinite(sd_v)) else 0.0
             rows.append(
                 {
                     "Feature": fname,
@@ -838,11 +844,12 @@ def plot_cluster_densities(
         grid = np.linspace(lo - 0.15 * span, hi + 0.15 * span, 80)
         for cname in cluster_order:
             vals = col[cl_arr == cname]
-            if vals.size < 2 or float(np.std(vals)) < 1e-10:
+            sd_v = safe_std(vals, ddof=1) if vals.size >= 2 else 0.0
+            if vals.size < 2 or not math.isfinite(sd_v) or sd_v <= 0.0:
                 continue
             try:
-                kde = gaussian_kde(vals)
-                dens = kde(grid)
+                xk, yk, _ = fft_gaussian_kde(vals, n_grid=128)
+                dens = np.interp(grid, xk, yk, left=0.0, right=0.0)
             except Exception:
                 continue
             for idx, (xv, dv) in enumerate(zip(grid, dens)):
@@ -935,9 +942,11 @@ def plot_cluster_matrix(
                 d_rows: list[dict[str, Any]] = []
                 for cname in cluster_order:
                     vals = col[cl_arr == cname]
-                    if vals.size >= 2 and float(np.std(vals)) > 1e-10:
+                    sd_v = safe_std(vals, ddof=1) if vals.size >= 2 else 0.0
+                    if vals.size >= 2 and math.isfinite(sd_v) and sd_v > 0.0:
                         try:
-                            dens = gaussian_kde(vals)(grid)
+                            xk, yk, _ = fft_gaussian_kde(vals, n_grid=128)
+                            dens = np.interp(grid, xk, yk, left=0.0, right=0.0)
                             for k_idx, (xv, dv) in enumerate(zip(grid, dens)):
                                 d_rows.append({"x": float(xv), "d": float(dv), "Cluster": cname, "o": k_idx})
                         except Exception:

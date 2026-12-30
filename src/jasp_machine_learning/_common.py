@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Callable, Literal
 
 import numpy as np
@@ -12,6 +13,7 @@ from sklearn.metrics import log_loss, roc_auc_score, roc_curve
 from sklearn.model_selection import KFold, LeaveOneOut, StratifiedKFold, train_test_split
 
 import jasp
+from jasp_stats import safe_corrcoef_pair, safe_mean, safe_mean_and_std, safe_std
 
 from ._model_artifact import (
     TrainedModelArtifact,
@@ -210,19 +212,26 @@ def _is_categorical_series(data: jasp.Dataset, col_token: str, series: pl.Series
 
 
 def _series_factor_levels(series: pl.Series) -> list[str]:
-    """Preserve exact JASP factor level ordering without alphabetical sorting."""
+    """Preserve exact JASP factor level ordering consistently with `jasp.series_to_factor_labels`."""
     try:
-        lvls = jasp.factor_levels(series)
+        if isinstance(series.dtype, pl.Enum):
+            lvls = jasp.factor_levels(series)
+        elif series.dtype.is_float():
+            clean = series.drop_nulls().drop_nans().unique().sort().to_list()
+            lvls = [jasp.format_level_value(v) for v in clean]
+        elif series.dtype == pl.Boolean:
+            clean = series.drop_nulls().unique().sort().to_list()
+            lvls = [jasp.format_level_value(v) for v in clean]
+        else:
+            lvls = jasp.factor_levels(series)
         if lvls:
             return [str(x) for x in lvls]
     except Exception:
         pass
     seen: list[str] = []
-    for v in series.to_list():
-        if v is not None:
-            s = str(v)
-            if s not in seen:
-                seen.append(s)
+    for s in jasp.series_to_factor_labels(series):
+        if s is not None and s not in seen:
+            seen.append(s)
     return seen
 
 
@@ -353,13 +362,15 @@ def prepare_supervised_data(
 
     target_series = df.get_column(target_tok)
     class_levels: list[str] = []
+    y_num_all: np.ndarray | None = None
+    y_labels_all: list[str | None] | None = None
     if task == "regression":
-        y_raw = target_series.cast(pl.Float64).to_numpy()
-        mask &= np.isfinite(y_raw)
+        y_num_all = jasp.series_to_numeric(target_series).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
+        mask &= np.isfinite(y_num_all)
     else:
         class_levels = _series_factor_levels(target_series)
-        y_list = target_series.to_list()
-        mask &= np.array([v is not None and str(v) != "" for v in y_list], dtype=bool)
+        y_labels_all = jasp.series_to_factor_labels(target_series)
+        mask &= np.array([v is not None and v != "" for v in y_labels_all], dtype=bool)
 
     cat_flags: list[bool] = []
     factor_levels_map: dict[str, list[str]] = {}
@@ -371,24 +382,24 @@ def prepare_supervised_data(
         if is_cat:
             cat_flags.append(True)
             factor_levels_map[disp] = _series_factor_levels(ser)
-            vals = ser.to_list()
-            mask &= np.array([v is not None and str(v) != "" for v in vals], dtype=bool)
-            raw_cols_dict[disp] = ["" if v is None else str(v) for v in vals]
+            vals = jasp.series_to_factor_labels(ser)
+            mask &= np.array([v is not None and v != "" for v in vals], dtype=bool)
+            raw_cols_dict[disp] = ["" if v is None else v for v in vals]
         else:
             cat_flags.append(False)
-            vals_f = ser.cast(pl.Float64).to_numpy()
+            vals_f = jasp.series_to_numeric(ser).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
             mask &= np.isfinite(vals_f)
             raw_cols_dict[disp] = vals_f.tolist()
 
     weights_full: np.ndarray | None = None
     if weight_tok:
-        w_arr = df.get_column(weight_tok).cast(pl.Float64).to_numpy()
+        w_arr = jasp.series_to_numeric(df.get_column(weight_tok)).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
         mask &= np.isfinite(w_arr) & (w_arr > 0)
         weights_full = w_arr
 
     ind_full: np.ndarray | None = None
     if ind_tok:
-        ind_arr = df.get_column(ind_tok).cast(pl.Float64).to_numpy()
+        ind_arr = jasp.series_to_numeric(df.get_column(ind_tok)).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
         mask &= np.isfinite(ind_arr)
         ind_full = ind_arr
 
@@ -403,9 +414,11 @@ def prepare_supervised_data(
     raw_df_all = pl.DataFrame({k: [v[i] for i in keep_indices] for k, v in raw_cols_dict.items()})
 
     if task == "regression":
-        y_all = target_series.cast(pl.Float64).to_numpy()[keep_indices].astype(np.float64)
+        assert y_num_all is not None
+        y_all = y_num_all[keep_indices].astype(np.float64)
     else:
-        y_str = [str(target_series[int(i)]) for i in keep_indices]
+        assert y_labels_all is not None
+        y_str = [str(y_labels_all[int(i)]) for i in keep_indices]
         # Keep only levels present in complete cases while preserving original factor order
         present_set = set(y_str)
         class_levels = [lv for lv in class_levels if lv in present_set]
@@ -624,7 +637,7 @@ def prepare_clustering_data(
     cols: list[np.ndarray] = []
     mask = np.ones(n_total, dtype=bool)
     for tok in pred_toks:
-        arr = df.get_column(tok).cast(pl.Float64).to_numpy()
+        arr = jasp.series_to_numeric(df.get_column(tok)).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
         mask &= np.isfinite(arr)
         cols.append(arr)
 
@@ -636,10 +649,12 @@ def prepare_clustering_data(
 
     X_raw = np.column_stack([c[keep] for c in cols]).astype(np.float64)
     if opts.scale_variables:
-        means = np.mean(X_raw, axis=0)
-        stds = np.std(X_raw, axis=0, ddof=1)
-        stds = np.where(np.isfinite(stds) & (stds > 1e-12), stds, 1.0)
-        X = (X_raw - means) / stds
+        X = np.empty_like(X_raw)
+        for j in range(X_raw.shape[1]):
+            mu_j, sd_j = safe_mean_and_std(X_raw[:, j], ddof=1)
+            if not math.isfinite(sd_j) or sd_j <= 1e-12:
+                sd_j = 1.0
+            X[:, j] = (X_raw[:, j] - mu_j) / sd_j
     else:
         X = X_raw.copy()
 
@@ -682,14 +697,14 @@ def compute_regression_metrics(obs: np.ndarray, pred: np.ndarray) -> dict[str, f
     mae = float(np.mean(np.abs(obs - pred)))
 
     # Scaled MSE (ddof=1 matching R's sd())
-    obs_sd = float(np.std(obs, ddof=1)) if obs.size > 1 else 0.0
-    pred_sd = float(np.std(pred, ddof=1)) if pred.size > 1 else 0.0
-    if obs_sd > 0 and pred_sd > 0:
-        obs_s = (obs - float(np.mean(obs))) / obs_sd
-        pred_s = (pred - float(np.mean(pred))) / pred_sd
+    obs_mu, obs_sd = safe_mean_and_std(obs, ddof=1)
+    pred_mu, pred_sd = safe_mean_and_std(pred, ddof=1)
+    if math.isfinite(obs_sd) and obs_sd > 0 and math.isfinite(pred_sd) and pred_sd > 0:
+        obs_s = (obs - obs_mu) / obs_sd
+        pred_s = (pred - pred_mu) / pred_sd
         mse_scaled: float | None = float(np.mean((obs_s - pred_s) ** 2))
-        r_val = float(np.corrcoef(obs, pred)[0, 1])
-        r_squared: float | None = float(r_val**2) if np.isfinite(r_val) else None
+        r_val = safe_corrcoef_pair(obs, pred)
+        r_squared: float | None = float(r_val**2) if math.isfinite(r_val) else None
     else:
         mse_scaled = None
         r_squared = None
@@ -908,8 +923,8 @@ def compute_permutation_importance(
         results.append(
             {
                 "predictor": fname,
-                "dl": float(np.mean(losses)),
-                "se": float(np.std(losses, ddof=1) / np.sqrt(B)) if B > 1 else 0.0,
+                "dl": safe_mean(losses),
+                "se": float(safe_std(losses, ddof=1) / math.sqrt(B)) if B > 1 else 0.0,
             }
         )
     results.sort(key=lambda r: -(r["dl"] if np.isfinite(r["dl"]) else -1e9))
@@ -1331,14 +1346,14 @@ def add_classification_common_outputs(
             fname_y = prep.predictor_names[col_j]
             x_tr_2d = np.column_stack(
                 [
-                    prep.raw_train_val_df.get_column(fname_x).cast(pl.Float64).to_numpy(),
-                    prep.raw_train_val_df.get_column(fname_y).cast(pl.Float64).to_numpy(),
+                    jasp.series_to_numeric(prep.raw_train_val_df.get_column(fname_x)).to_numpy(),
+                    jasp.series_to_numeric(prep.raw_train_val_df.get_column(fname_y)).to_numpy(),
                 ]
             )
             x_all_2d = np.column_stack(
                 [
-                    prep.raw_df_all.get_column(fname_x).cast(pl.Float64).to_numpy(),
-                    prep.raw_df_all.get_column(fname_y).cast(pl.Float64).to_numpy(),
+                    jasp.series_to_numeric(prep.raw_df_all.get_column(fname_x)).to_numpy(),
+                    jasp.series_to_numeric(prep.raw_df_all.get_column(fname_y)).to_numpy(),
                 ]
             )
             chart = plot_decision_boundary(

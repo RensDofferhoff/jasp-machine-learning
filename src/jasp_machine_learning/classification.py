@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -23,6 +24,16 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 import jasp
+from jasp_graphs import fft_gaussian_kde
+from jasp_stats import (
+    dmu_deta,
+    fit_glm_irls,
+    link_fun,
+    link_inv,
+    mardia_test,
+    safe_mean_and_std,
+    safe_std,
+)
 
 from ._common import (
     ClassificationBaseOptions,
@@ -323,32 +334,10 @@ class BinaryGlmClassifier:
     @staticmethod
     def _inv_link_and_deriv(eta: np.ndarray, link: str) -> tuple[np.ndarray, np.ndarray]:
         eps = 1e-9
-        if link == "probit":
-            z = np.clip(eta, -8.0, 8.0)
-            p = np.clip(stats.norm.cdf(z), eps, 1.0 - eps)
-            dp = np.maximum(stats.norm.pdf(z), eps)
-            return p, dp
-        if link == "cloglog":
-            z = np.clip(eta, -25.0, 3.6)
-            ez = np.exp(z)
-            ex = np.exp(-ez)
-            p = np.clip(1.0 - ex, eps, 1.0 - eps)
-            dp = np.maximum(ez * ex, eps)
-            return p, dp
-        if link == "cauchit":
-            z = np.clip(eta, -1e4, 1e4)
-            p = np.clip(np.arctan(z) / np.pi + 0.5, eps, 1.0 - eps)
-            dp = np.maximum(1.0 / (np.pi * (1.0 + z**2)), eps)
-            return p, dp
-        if link == "log":
-            z = np.clip(np.minimum(eta, -1e-6), -30.0, -1e-6)
-            p = np.clip(np.exp(z), eps, 1.0 - eps)
-            dp = np.maximum(p, eps)
-            return p, dp
-        # Default: logit
-        z = np.clip(eta, -30.0, 30.0)
-        p = np.clip(special.expit(z), eps, 1.0 - eps)
-        dp = np.maximum(p * (1.0 - p), eps)
+        eff_link = link if link in ("logit", "probit", "cloglog", "cauchit", "log") else "logit"
+        eff_eta = np.minimum(eta, -1e-6) if eff_link == "log" else eta
+        p = np.clip(np.asarray(link_inv(eff_link, eff_eta), dtype=np.float64), eps, 1.0 - eps)
+        dp = np.maximum(np.asarray(dmu_deta(eff_link, eff_eta, p), dtype=np.float64), eps)
         return p, dp
 
     def _design(self, X: np.ndarray) -> np.ndarray:
@@ -364,26 +353,46 @@ class BinaryGlmClassifier:
         y_arr = (np.asarray(y, dtype=np.int64).ravel() == 1).astype(np.float64)
         n, q = Xd.shape
         self.classes_ = np.array([0, 1], dtype=np.int64)
+        link = self.link if self.link in ("logit", "probit", "cloglog", "cauchit", "log") else "logit"
 
+        # Prefer exact damped IRLS (`jasp_stats.fit_glm_irls`) when well-posed & unseparated
+        try:
+            glm_res = fit_glm_irls(
+                Xd,
+                y_arr,
+                family="binomial",
+                link=link,
+                has_intercept=self.fit_intercept,
+                check_cancelled=jasp.check_cancelled,
+            )
+            if (
+                glm_res.converged
+                and not glm_res.separated
+                and glm_res.coef.size == q
+                and bool(np.all(np.isfinite(glm_res.coef)))
+                and bool(np.all(np.isfinite(glm_res.se)))
+                and bool(np.all(glm_res.se > 0.0))
+                and (link != "log" or bool(np.all(glm_res.eta < -1e-6)))
+            ):
+                self.coef_ = glm_res.coef.copy()
+                self.se_ = glm_res.se.copy()
+                self.z_ = self.coef_ / self.se_
+                self.p_ = 2.0 * stats.norm.sf(np.abs(self.z_))
+                self.converged_ = True
+                return self
+        except Exception:
+            pass
+
+        # Regularized L-BFGS-B fallback for separated, rank-deficient, or boundary-constrained `log`-binomial fits
         pbar = float(np.clip(np.mean(y_arr), 0.02, 0.98))
         beta0 = np.zeros(q, dtype=np.float64)
         if self.fit_intercept:
-            if self.link == "probit":
-                beta0[0] = float(stats.norm.ppf(pbar))
-            elif self.link == "cloglog":
-                beta0[0] = float(np.log(-np.log(1.0 - pbar)))
-            elif self.link == "cauchit":
-                beta0[0] = float(np.tan(np.pi * (pbar - 0.5)))
-            elif self.link == "log":
-                beta0[0] = float(np.log(pbar))
-            else:
-                beta0[0] = float(np.log(pbar / (1.0 - pbar)))
+            beta0[0] = float(link_fun(link, pbar))
 
         pen_mask = np.ones(q, dtype=np.float64)
         if self.fit_intercept:
             pen_mask[0] = 0.0
 
-        link = self.link
         ridge = self.ridge
 
         def _obj_and_grad(beta: np.ndarray) -> tuple[float, np.ndarray]:
@@ -493,16 +502,18 @@ class MixedNaiveBayesClassifier:
                 self.cat_probs_[f_idx] = probs
             else:
                 col = X_arr[:, grp[0]]
-                g_std = float(np.std(col, ddof=1)) if col.size > 1 else 1.0
-                if not np.isfinite(g_std) or g_std <= 1e-8:
+                g_std = safe_std(col, ddof=1) if col.size > 1 else 1.0
+                if not math.isfinite(g_std) or g_std <= 1e-8:
                     g_std = 1.0
                 self.numeric_fallback_std_[f_idx] = g_std
                 means = np.zeros(k, dtype=np.float64)
                 stds = np.zeros(k, dtype=np.float64)
                 for c_i, c_val in enumerate(classes):
                     vals = col[y_arr == c_val]
-                    means[c_i] = float(np.mean(vals)) if vals.size > 0 else 0.0
-                    stds[c_i] = float(np.std(vals, ddof=1)) if vals.size > 1 else 0.0
+                    if vals.size > 0:
+                        mc, sc = safe_mean_and_std(vals, ddof=1)
+                        means[c_i] = mc if math.isfinite(mc) else 0.0
+                        stds[c_i] = sc if (vals.size > 1 and math.isfinite(sc)) else 0.0
                 self.numeric_means_[f_idx] = means
                 self.numeric_stds_[f_idx] = stds
         return self
@@ -1772,49 +1783,29 @@ def _compute_multicollinearity(
 
 
 def _compute_mardia_multinormality(X: np.ndarray) -> tuple[list[dict[str, Any]], list[str]]:
-    """Mardia's multivariate skewness and kurtosis tests."""
+    """Mardia's multivariate skewness and kurtosis tests via `jasp_stats.mardia_test`."""
     n, p = X.shape
     notes = [
         "Both p-values of the skewness and kurtosis statistics should be > 0.05 to conclude multivariate normality."
     ]
-    if n < p + 2:
+    if n < max(5, p + 2) or p < 2:
         notes.append("Insufficient observations to compute Mardia's multivariate normality tests.")
         return [
             {"type": "Mardia Skewness", "statistic": None, "p": None},
             {"type": "Mardia Kurtosis", "statistic": None, "p": None},
         ], notes
 
-    D = X - np.mean(X, axis=0)
-    S = (D.T @ D) / float(n)
-    S_inv = np.linalg.pinv(S)
-    M = D @ S_inv @ D.T
-
-    b1p = float(np.mean(M**3))
-    skew_stat = (n / 6.0) * b1p
-    if n < 20:
-        c = ((p + 1.0) * (n + 1.0) * (n + 3.0)) / max(
-            1e-9, n * ((n + 1.0) * (p + 1.0) - 6.0)
-        )
-        skew_stat *= c
-    df_skew = p * (p + 1) * (p + 2) / 6.0
-    p_skew = float(stats.chi2.sf(max(0.0, skew_stat), df_skew)) if df_skew > 0 else None
-
-    b2p = float(np.mean(np.diag(M) ** 2))
-    exp_k = p * (p + 2.0)
-    sd_k = float(np.sqrt(8.0 * p * (p + 2.0) / float(n)))
-    z_kurt = (b2p - exp_k) / max(sd_k, 1e-12)
-    p_kurt = float(2.0 * stats.norm.sf(abs(z_kurt)))
-
+    res = mardia_test(X)
     return [
         {
             "type": "Mardia Skewness",
-            "statistic": _clean_float(skew_stat),
-            "p": _clean_float(p_skew),
+            "statistic": _clean_float(res["skew_stat"]),
+            "p": _clean_float(res["skew_p"]),
         },
         {
             "type": "Mardia Kurtosis",
-            "statistic": _clean_float(z_kurt),
-            "p": _clean_float(p_kurt),
+            "statistic": _clean_float(res["kurt_stat"]),
+            "p": _clean_float(res["kurt_p"]),
         },
     ], notes
 
@@ -1848,9 +1839,11 @@ def _plot_lda_matrix(
         rows: list[dict[str, Any]] = []
         for cname in class_levels:
             vals = col[lbl_arr == cname]
-            if vals.size >= 2 and float(np.std(vals)) > 1e-10:
+            sd_v = safe_std(vals, ddof=1) if vals.size >= 2 else 0.0
+            if vals.size >= 2 and math.isfinite(sd_v) and sd_v > 0.0:
                 try:
-                    dens = stats.gaussian_kde(vals)(grid)
+                    xk, yk, _ = fft_gaussian_kde(vals, n_grid=128)
+                    dens = np.interp(grid, xk, yk, left=0.0, right=0.0)
                     for o_i, (xv, dv) in enumerate(zip(grid, dens)):
                         rows.append(
                             {"x": float(xv), "d": float(dv), "Class": cname, "Order": o_i}

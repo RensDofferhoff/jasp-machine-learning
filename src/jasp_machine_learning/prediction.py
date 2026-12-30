@@ -190,11 +190,11 @@ def _extract_complete_new_data(
     for tok, disp, is_cat in zip(matched_tokens, req_names, is_categorical):
         ser = df.get_column(tok)
         if is_cat:
-            vals = ser.to_list()
-            mask &= np.array([v is not None and str(v) != "" for v in vals], dtype=bool)
-            raw_cols[disp] = ["" if v is None else str(v) for v in vals]
+            vals = jasp.series_to_factor_labels(ser)
+            mask &= np.array([v is not None and v != "" for v in vals], dtype=bool)
+            raw_cols[disp] = ["" if v is None else v for v in vals]
         else:
-            vals_f = ser.cast(pl.Float64).to_numpy()
+            vals_f = jasp.series_to_numeric(ser).fill_null(float("nan")).to_numpy().astype(np.float64, copy=False)
             mask &= np.isfinite(vals_f)
             raw_cols[disp] = vals_f.tolist()
 
