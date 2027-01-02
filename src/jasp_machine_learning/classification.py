@@ -622,16 +622,20 @@ def _step_fit_boosting_clf(
     n_train_disp = int(X_train_val.shape[0])
     n_valid_disp = 0
 
-    # sklearn's HalfMultinomialLoss (n_classes > 2) records 1x log_loss rather than 2x multinomial deviance,
-    # whereas HalfBinomialLoss (n_classes == 2) already scales by 2. Scale multiclass train/OOB by 2.0 so
-    # both deviance and OOB improvement match Classic/R gbm multinomial deviance (-2 * mean(log p)).
-    dev_scale = 2.0 if n_classes > 2 else 1.0
+    # sklearn's HalfMultinomialLoss (n_classes > 2) records 1x log_loss (matching R gbm::gbm
+    # `train.error` for multinomial, which starts at ln(K) ~ 1.10 for K=3), whereas
+    # HalfBinomialLoss (n_classes == 2) records 2x log_loss (matching R gbm bernoulli deviance).
+    # Keep `dev_scale = 1.0` so training/validation multinomial deviance matches Classic & R NG,
+    # while scaling multiclass OOB improvement by 2.0 to match Classic/CRAN gbm `oobag.improve`.
+    dev_scale = 1.0
+    val_dev_scale = 1.0 if n_classes > 2 else 2.0
+    oob_scale = 2.0 if n_classes > 2 else 1.0
 
     if is_manual:
         best_trees = max(1, int(no_of_trees))
         clf = _make_gb(best_trees, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
         train_dev = np.asarray(clf.train_score_, dtype=np.float64) * dev_scale
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros_like(train_dev)), dtype=np.float64) * dev_scale
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros_like(train_dev)), dtype=np.float64) * oob_scale
     elif model_valid == "validationKFold":
         max_t = max(2, int(max_trees))
         splits = make_cv_splits(
@@ -659,7 +663,7 @@ def _step_fit_boosting_clf(
                     for s_i, cls_v in enumerate(gb_f.classes_):
                         if 0 <= int(cls_v) < n_classes:
                             aligned[:, int(cls_v)] = proba[:, s_i]
-                    fold_devs[f_i, t_i] = 2.0 * _safe_log_loss(y_train_val[va_i], aligned, n_classes)
+                    fold_devs[f_i, t_i] = val_dev_scale * _safe_log_loss(y_train_val[va_i], aligned, n_classes)
                     fold_accs[f_i, t_i] = float(np.mean(np.argmax(aligned, axis=1) == y_train_val[va_i]))
                 pb.advance(1)
         mean_dev = np.mean(fold_devs, axis=0)
@@ -674,7 +678,7 @@ def _step_fit_boosting_clf(
         clf = _make_gb(best_trees, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
         gb_full_for_curve = _make_gb(max_t, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
         train_dev = np.asarray(gb_full_for_curve.train_score_, dtype=np.float64) * dev_scale
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * dev_scale
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * oob_scale
     else:
         max_t = max(2, int(max_trees))
         gb_full = _make_gb(max_t, X_train.shape[0], seed).fit(X_train, y_train)
@@ -687,7 +691,7 @@ def _step_fit_boosting_clf(
                 for s_i, cls_v in enumerate(gb_full.classes_):
                     if 0 <= int(cls_v) < n_classes:
                         aligned[:, int(cls_v)] = proba[:, s_i]
-                v_devs.append(2.0 * _safe_log_loss(y_val, aligned, n_classes))
+                v_devs.append(val_dev_scale * _safe_log_loss(y_val, aligned, n_classes))
                 v_accs.append(float(np.mean(np.argmax(aligned, axis=1) == y_val)))
             val_deviance = np.asarray(v_devs, dtype=np.float64)
             best_idx = int(np.argmin(val_deviance))
@@ -698,7 +702,7 @@ def _step_fit_boosting_clf(
         else:
             best_trees = max_t
         clf = _make_gb(best_trees, X_train.shape[0], seed).fit(X_train, y_train)
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * dev_scale
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * oob_scale
 
     test_pred_idx, test_proba = _predict_indices_and_proba(clf, X_test, n_classes)
     all_pred_idx, all_proba = _predict_indices_and_proba(clf, X_all, n_classes)
@@ -857,6 +861,7 @@ def ml_classification_boosting(
                 legend_title="Set",
                 optimal_x=float(best_trees) if not is_manual else None,
                 optimal_label=f"Optimal Trees = {best_trees}",
+                zero_rule=True,
                 show_points=train_dev.size <= 10,
             ),
         )
@@ -873,7 +878,7 @@ def ml_classification_boosting(
             plot_bar_importance(
                 prep.predictor_names,
                 rel_pct,
-                x_title="Relative Influence (%)",
+                x_title="Relative Influence",
             ),
         )
 

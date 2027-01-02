@@ -312,19 +312,57 @@ def plot_decision_boundary(
         clf = KNeighborsClassifier(n_neighbors=k_nn).fit(X_tr_s, y_train)
         pred_g = np.asarray(clf.predict(grid_s), dtype=np.int64).ravel()
 
-    x1_g, y1_g = np.meshgrid(x_edges[:-1], y_edges[:-1])
-    x2_g, y2_g = np.meshgrid(x_edges[1:], y_edges[1:])
-    grid_df = pl.DataFrame(
-        {
-            "x1": x1_g.ravel().tolist(),
-            "x2": x2_g.ravel().tolist(),
-            "y1": y1_g.ravel().tolist(),
-            "y2": y2_g.ravel().tolist(),
-            "Class": [class_levels[int(c)] if 0 <= int(c) < len(class_levels) else str(c) for c in pred_g],
-        }
-    )
+    pred_mat = pred_g.reshape(grid_res, grid_res)
+    # Merge contiguous same-class cells horizontally, then identical spans vertically,
+    # eliminating internal tile seams and shrinking the VL6 payload cleanly.
+    active_runs: dict[tuple[int, int, int], list[int]] = {}
+    merged_rects: list[dict[str, Any]] = []
+    for r_i in range(grid_res):
+        row_runs: dict[tuple[int, int, int], list[int]] = {}
+        c_start = 0
+        while c_start < grid_res:
+            cls_v = int(pred_mat[r_i, c_start])
+            c_end = c_start + 1
+            while c_end < grid_res and int(pred_mat[r_i, c_end]) == cls_v:
+                c_end += 1
+            key = (c_start, c_end, cls_v)
+            if key in active_runs:
+                span = active_runs.pop(key)
+                span[1] = r_i + 1
+                row_runs[key] = span
+            else:
+                row_runs[key] = [r_i, r_i + 1]
+            c_start = c_end
+        for (cs, ce, cv), (rs, re) in active_runs.items():
+            merged_rects.append(
+                {
+                    "x1": float(x_edges[cs]),
+                    "x2": float(x_edges[ce]),
+                    "y1": float(y_edges[rs]),
+                    "y2": float(y_edges[re]),
+                    "Class": class_levels[cv] if 0 <= cv < len(class_levels) else str(cv),
+                }
+            )
+        active_runs = row_runs
+    for (cs, ce, cv), (rs, re) in active_runs.items():
+        merged_rects.append(
+            {
+                "x1": float(x_edges[cs]),
+                "x2": float(x_edges[ce]),
+                "y1": float(y_edges[rs]),
+                "y2": float(y_edges[re]),
+                "Class": class_levels[cv] if 0 <= cv < len(class_levels) else str(cv),
+            }
+        )
+    grid_df = pl.DataFrame(merged_rects)
 
     color_enc = alt.Color(
+        "Class:N",
+        sort=class_levels,
+        scale=alt.Scale(domain=class_levels),
+        legend=alt.Legend(title=target_name, symbolOpacity=1.0) if show_legend else None,
+    )
+    stroke_enc = alt.Stroke(
         "Class:N",
         sort=class_levels,
         scale=alt.Scale(domain=class_levels),
@@ -333,13 +371,14 @@ def plot_decision_boundary(
 
     bg_layer = (
         alt.Chart(grid_df)
-        .mark_rect(opacity=0.28, clip=True)
+        .mark_rect(opacity=0.28, strokeWidth=0.5, clip=True)
         .encode(
             x=alt.X("x1:Q", title=x_title, scale=alt.Scale(domain=[x_lo, x_hi], nice=False)),
             x2=alt.X2("x2:Q"),
             y=alt.Y("y1:Q", title=y_title, scale=alt.Scale(domain=[y_lo, y_hi], nice=False)),
             y2=alt.Y2("y2:Q"),
             color=color_enc,
+            stroke=stroke_enc,
         )
     )
 
@@ -372,7 +411,7 @@ def plot_decision_boundary(
 
     chart = alt.layer(*layers)
     if show_legend:
-        chart = chart.resolve_scale(color="shared").resolve_legend(color="shared")
+        chart = chart.resolve_scale(color="shared", stroke="shared").resolve_legend(color="shared", stroke="shared")
     return chart.properties(width=width, height=height)
 
 
@@ -443,7 +482,9 @@ def plot_decision_boundary_matrix(
 
     mat_chart = alt.vconcat(*row_charts, spacing=12)
     if show_legend:
-        mat_chart = mat_chart.resolve_scale(color="shared").resolve_legend(color="shared")
+        mat_chart = mat_chart.resolve_scale(color="shared", stroke="shared").resolve_legend(
+            color="shared", stroke="shared"
+        )
     return mat_chart
 
 
@@ -683,7 +724,7 @@ def plot_bar_importance(
     values: list[float] | np.ndarray,
     *,
     x_title: str,
-    y_title: str = "Feature",
+    y_title: str | None = None,
     width: int = 420,
 ) -> alt.Chart:
     """Horizontal sorted bar chart for feature importance / relative influence / node purity."""
@@ -694,14 +735,20 @@ def plot_bar_importance(
     order = [p[0] for p in pairs]
     df = pl.DataFrame({"Feature": order, "Value": [p[1] for p in pairs]})
     height = max(160, min(520, 26 * len(pairs) + 60))
+    tt_y_title = y_title if y_title is not None else "Feature"
     return (
         alt.Chart(df)
         .mark_bar(clip=True)
         .encode(
-            x=alt.X("Value:Q", title=x_title, axis=alt.Axis(tickCount=6)),
+            x=alt.X(
+                "Value:Q",
+                title=x_title,
+                scale=alt.Scale(nice=6),
+                axis=alt.Axis(tickCount=6),
+            ),
             y=alt.Y("Feature:N", sort=order, title=y_title),
             tooltip=[
-                alt.Tooltip("Feature:N", title=y_title),
+                alt.Tooltip("Feature:N", title=tt_y_title),
                 alt.Tooltip("Value:Q", title=x_title, format=".4f"),
             ],
         )
@@ -815,6 +862,7 @@ def plot_decision_tree(
     y_enc_none = alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False))
 
     layers: list[alt.Chart] = []
+    edge_label_layers: list[alt.Chart] = []
 
     if edges:
         # Clip edges to terminate cleanly at parent bottom border and child top border
@@ -824,6 +872,8 @@ def plot_decision_tree(
                 "y": (max_depth - e["pd"]) - box_hy,
                 "x2": e["cx"],
                 "y2": (max_depth - e["cd"]) + box_hy,
+                "mx": 0.5 * (e["px"] + e["cx"]),
+                "my": 0.5 * (((max_depth - e["pd"]) - box_hy) + ((max_depth - e["cd"]) + box_hy)),
                 "branch": e["branch"],
             }
             for e in edges
@@ -840,6 +890,29 @@ def plot_decision_tree(
             )
         )
         layers.append(edge_layer)
+
+        yes_edges = [e for e in clipped_edges if e["branch"] == "Yes"]
+        no_edges = [e for e in clipped_edges if e["branch"] == "No"]
+        if yes_edges:
+            edge_label_layers.append(
+                alt.Chart(pl.DataFrame(yes_edges))
+                .mark_text(fontSize=9.5, fontWeight="bold", align="right", baseline="bottom", dx=-7, dy=-3, clip=True)
+                .encode(
+                    x=alt.X("mx:Q", axis=None, scale=alt.Scale(domain=x_dom, nice=False)),
+                    y=alt.Y("my:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False)),
+                    text=alt.Text("branch:N"),
+                )
+            )
+        if no_edges:
+            edge_label_layers.append(
+                alt.Chart(pl.DataFrame(no_edges))
+                .mark_text(fontSize=9.5, fontWeight="bold", align="left", baseline="bottom", dx=7, dy=-3, clip=True)
+                .encode(
+                    x=alt.X("mx:Q", axis=None, scale=alt.Scale(domain=x_dom, nice=False)),
+                    y=alt.Y("my:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False)),
+                    text=alt.Text("branch:N"),
+                )
+            )
 
     box_layer = (
         alt.Chart(node_df)
@@ -875,7 +948,7 @@ def plot_decision_tree(
             text=alt.Text("label:N"),
         )
     )
-    layers.extend([box_layer, text_layer])
+    layers.extend([box_layer, text_layer, *edge_label_layers])
     return (
         alt.layer(*layers)
         .resolve_scale(fill="shared", stroke="shared")

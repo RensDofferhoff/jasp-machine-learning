@@ -576,6 +576,20 @@ def test_regularized_lasso_ridge_elasticnet_optMin_opt1SE_and_plots(tmp_path: Pa
     assert "variable_trace" in res_min.node_ids
     assert any("Regression equation:" in fn.text for fn in res_min.table("coef_table").footnotes)
 
+    # Wave 8: Both Variable Trace and Lambda Evaluation plot linear lambda with labeled Min. CV MSE / lambda 1 SE rules
+    vt_spec = res_min.plot("variable_trace").spec
+    assert vt_spec["layer"][0]["encoding"]["x"]["title"] == "\u03bb"
+    assert vt_spec["layer"][0]["encoding"]["x"]["field"] == "lambda"
+    vt_rule = next(ly for ly in vt_spec["layer"] if (ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"]) == "rule")
+    assert vt_rule["encoding"]["color"]["sort"] == ["Min. CV MSE", "\u03bb 1 SE"]
+    assert vt_rule["encoding"]["color"]["legend"]["title"] == "Selection"
+
+    le_spec = res_min.plot("lambda_evaluation").spec
+    assert le_spec["layer"][1]["encoding"]["x"]["title"] == "\u03bb"
+    assert le_spec["layer"][1]["encoding"]["x"]["field"] == "lambda"
+    le_rule = next(ly for ly in le_spec["layer"] if (ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"]) == "rule")
+    assert le_rule["encoding"]["color"]["sort"] == ["Min. CV MSE", "\u03bb 1 SE"]
+
     # opt1SE must pick lambda >= lambda_min!
     res_1se = run(
         ml_regression_regularized,

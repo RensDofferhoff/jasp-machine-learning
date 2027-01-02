@@ -1399,13 +1399,17 @@ def test_wave4_p1_ml_plot_parity_fixes() -> None:
     assert_valid_document(r_dt.document)
     dt_spec = r_dt.plot("decision_tree_plot").spec
     dt_marks = [ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"] for ly in dt_spec["layer"]]
-    assert dt_marks == ["rule", "rect", "text"]
+    assert dt_marks == ["rule", "rect", "text", "text", "text"]
     rect_ly = dt_spec["layer"][1]
     assert rect_ly["mark"]["cornerRadius"] == 6
     assert rect_ly["encoding"]["fill"]["legend"]["title"] == "Node"
     assert rect_ly["encoding"]["stroke"]["legend"]["title"] == "Node"
     text_ly = dt_spec["layer"][2]
     assert text_ly["mark"]["baseline"] == "middle" and text_ly["mark"]["lineBreak"] == "\n"
+    yes_rows = dt_spec["datasets"][dt_spec["layer"][3]["data"]["name"]]
+    no_rows = dt_spec["datasets"][dt_spec["layer"][4]["data"]["name"]]
+    assert all(r["branch"] == "Yes" for r in yes_rows)
+    assert all(r["branch"] == "No" for r in no_rows)
 
     # 3. Neural Network: clipped edges + non-overlapping left/right/centered labels
     r_nn = jt.run(
@@ -1451,7 +1455,7 @@ def test_wave4_p1_ml_plot_parity_fixes() -> None:
     y_dom = f_line["encoding"]["y"]["scale"]["domain"]
     assert y_dom[1] - y_dom[0] >= 0.3  # expanded away from single-tick 1.0
 
-    # 5. Random Forest: Breiman OOB MDA non-degenerate & importance bar ticks spaced (tickCount=6)
+    # 5. Random Forest: Breiman OOB MDA non-degenerate & importance bar ticks spaced (tickCount=6, nice=6, no 'Feature' y-title)
     r_rf = jt.run(
         ml_classification_random_forest,
         df,
@@ -1474,12 +1478,60 @@ def test_wave4_p1_ml_plot_parity_fixes() -> None:
     assert_valid_document(r_rf.document)
     acc_spec = r_rf.plot("accuracy_decrease").spec
     assert acc_spec["encoding"]["x"]["axis"]["tickCount"] == 6
+    assert acc_spec["encoding"]["x"]["scale"]["nice"] == 6
+    assert acc_spec["encoding"]["y"]["title"] is None
     acc_rows = acc_spec["datasets"][acc_spec["data"]["name"]]
     assert sum(1 for row in acc_rows if row["Value"] > 0.01) >= 3
 
+    # 6. Boosting deviance (1x multinomial log-loss + y=0 rule), relative influence labels, & decision boundary stroke
+    r_b_all = jt.run(
+        ml_classification_boosting,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "shrinkage": 0.1,
+            "interactionDepth": 2,
+            "minObservationsInNode": 5,
+            "baggingFraction": 0.6,
+            "setSeed": True,
+            "seed": 42,
+            "deviancePlot": True,
+            "relativeInfluencePlot": True,
+            "decisionBoundary": True,
+        },
+    )
+    assert_valid_document(r_b_all.document)
+    dev_spec = r_b_all.plot("deviance").spec
+    dev_marks = [ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"] for ly in dev_spec["layer"]]
+    assert "rule" in dev_marks and "line" in dev_marks
+    dev_line = next(ly for ly in dev_spec["layer"] if (ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"]) == "line")
+    dev_ys = [row["y"] for row in dev_spec["datasets"][dev_line["data"]["name"]]]
+    assert max(dev_ys) < 1.3  # 1x multinomial deviance (~ln(3) = 1.10), not doubled (~1.83)
+
+    ri_spec = r_b_all.plot("relative_influence").spec
+    assert ri_spec["encoding"]["x"]["title"] == "Relative Influence"
+    assert ri_spec["encoding"]["x"]["scale"]["nice"] == 6
+    assert ri_spec["encoding"]["y"]["title"] is None
+
+    db_spec = r_b_all.plot("decision_boundary").spec
+    first_panel = db_spec["vconcat"][0]
+    rect_ly = first_panel["layer"][0]
+    assert rect_ly["mark"]["type"] == "rect"
+    assert rect_ly["mark"]["strokeWidth"] == 0.5
+    assert rect_ly["encoding"]["stroke"]["field"] == "Class"
+
     # Also verify standalone helper exports
     assert "layer" in plot_boosting_oob([1, 2, 3, 4, 5, 6], [0.4, 0.3, 0.2, 0.1, 0.05, 0.02], y_title="OOB").to_dict()
-    assert plot_bar_importance(["a", "b"], [0.4, 0.2], x_title="Score").to_dict()["encoding"]["x"]["axis"]["tickCount"] == 6
+    bar_spec = plot_bar_importance(["a", "b"], [0.44, 0.2], x_title="Score").to_dict()
+    assert bar_spec["encoding"]["x"]["axis"]["tickCount"] == 6
+    assert bar_spec["encoding"]["x"]["scale"]["nice"] == 6
+    assert bar_spec["encoding"]["y"]["title"] is None
 
 
 def test_wave6_andrews_curves_parity_and_dark_legibility() -> None:

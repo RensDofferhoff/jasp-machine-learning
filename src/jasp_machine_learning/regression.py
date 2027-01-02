@@ -614,6 +614,7 @@ def ml_regression_boosting(data: jasp.Dataset, opts: BoostingRegressionOptions) 
             legend_title="Set",
             show_legend=len(series) > 1,
             show_points=len(xs) <= 10,
+            zero_rule=True,
             optimal_x=float(fit["best_trees"]) if not is_manual else None,
             optimal_label=f"Optimal = {fit['best_trees']}",
         )
@@ -629,7 +630,7 @@ def ml_regression_boosting(data: jasp.Dataset, opts: BoostingRegressionOptions) 
         chart = plot_bar_importance(
             [p[0] for p in rel_pairs],
             [p[1] for p in rel_pairs],
-            x_title="Relative Influence (%)",
+            x_title="Relative Influence",
         )
         report.plot("relative_influence", "Relative Influence Plot", chart)
 
@@ -2562,6 +2563,85 @@ def _fit_regularized_step(
     }
 
 
+def _plot_variable_trace(
+    lambdas: list[float],
+    coef_mat: np.ndarray,
+    feature_names: list[str],
+    *,
+    lambda_min: float,
+    lambda_1se: float,
+    show_legend: bool,
+) -> alt.LayerChart:
+    """Coefficient paths vs linear lambda with labeled Min. CV MSE and lambda 1 SE rules."""
+    rows: list[dict[str, Any]] = []
+    feat_order = [fname for j, fname in enumerate(feature_names) if j < coef_mat.shape[1]]
+    for j, fname in enumerate(feat_order):
+        for i, lam in enumerate(lambdas):
+            lf = float(lam)
+            cf = float(coef_mat[i, j])
+            if np.isfinite(lf) and np.isfinite(cf):
+                rows.append({"lambda": lf, "coef": cf, "Feature": fname, "order": i})
+
+    if not rows:
+        rows = [{"lambda": 0.0, "coef": 0.0, "Feature": feat_order[0] if feat_order else "Feature", "order": 0}]
+    df = pl.DataFrame(rows)
+
+    lines = (
+        alt.Chart(df)
+        .mark_line(strokeWidth=2.0, clip=True)
+        .encode(
+            x=alt.X("lambda:Q", title="\u03bb", scale=alt.Scale(zero=False)),
+            y=alt.Y("coef:Q", title="Coefficients", scale=alt.Scale(zero=False)),
+            color=alt.Color(
+                "Feature:N",
+                sort=feat_order,
+                legend=alt.Legend(title="Feature") if show_legend else None,
+            ),
+            order=alt.Order("order:Q"),
+            tooltip=[
+                alt.Tooltip("Feature:N", title="Feature"),
+                alt.Tooltip("lambda:Q", title="\u03bb", format=".4g"),
+                alt.Tooltip("coef:Q", title="Coefficients", format=".4f"),
+            ],
+        )
+    )
+
+    sel_order = ["Min. CV MSE", "\u03bb 1 SE"]
+    marker_rows = [
+        {"x": float(val), "Criterion": lbl}
+        for val, lbl in ((lambda_min, sel_order[0]), (lambda_1se, sel_order[1]))
+        if np.isfinite(val)
+    ]
+    if not marker_rows:
+        return alt.layer(lines).properties(width=460, height=300)
+
+    sel_dom = [r["Criterion"] for r in marker_rows]
+    sel_colors = ["#E69F00", "#0072B2"][: len(sel_dom)]
+    rules = (
+        alt.Chart(pl.DataFrame(marker_rows))
+        .mark_rule(strokeDash=[5, 4], strokeWidth=1.6, clip=True)
+        .encode(
+            x=alt.X("x:Q", title="\u03bb", scale=alt.Scale(zero=False)),
+            color=alt.Color(
+                "Criterion:N",
+                sort=sel_dom,
+                scale=alt.Scale(domain=sel_dom, range=sel_colors),
+                legend=alt.Legend(title="Selection") if show_legend else None,
+            ),
+            tooltip=[
+                alt.Tooltip("Criterion:N", title="Selection"),
+                alt.Tooltip("x:Q", title="\u03bb", format=".4g"),
+            ],
+        )
+    )
+    return (
+        alt.layer(lines, rules)
+        .resolve_scale(color="independent")
+        .resolve_legend(color="independent")
+        .properties(width=460, height=300)
+    )
+
+
 def _plot_lambda_evaluation(
     lambdas: list[float],
     cv_mse: list[float],
@@ -2571,19 +2651,17 @@ def _plot_lambda_evaluation(
     lambda_1se: float,
     show_legend: bool,
 ) -> alt.LayerChart:
-    """Cross-validated MSE ± 1 SE vs log(lambda) with optMin and opt1SE reference lines."""
-    log_lams = [float(np.log(max(l, 1e-12))) for l in lambdas]
+    """Cross-validated MSE ± 1 SE vs linear lambda with Min. CV MSE and lambda 1 SE lines."""
     rows = [
         {
-            "log_lambda": ll,
             "lambda": float(l),
             "mse": float(m),
             "lo": float(max(0.0, m - s)),
             "hi": float(m + s),
             "order": i,
         }
-        for i, (ll, l, m, s) in enumerate(zip(log_lams, lambdas, cv_mse, cv_se))
-        if np.isfinite(ll) and np.isfinite(m) and np.isfinite(s)
+        for i, (l, m, s) in enumerate(zip(lambdas, cv_mse, cv_se))
+        if np.isfinite(l) and np.isfinite(m) and np.isfinite(s)
     ]
     df = pl.DataFrame(rows)
 
@@ -2591,7 +2669,7 @@ def _plot_lambda_evaluation(
         alt.Chart(df)
         .mark_area(opacity=0.22, clip=True)
         .encode(
-            x=alt.X("log_lambda:Q", title="log(\u03bb)", scale=alt.Scale(zero=False)),
+            x=alt.X("lambda:Q", title="\u03bb", scale=alt.Scale(zero=False)),
             y=alt.Y("lo:Q", title="Cross-Validated Mean Squared Error", scale=alt.Scale(zero=False)),
             y2=alt.Y2("hi:Q"),
         )
@@ -2600,36 +2678,39 @@ def _plot_lambda_evaluation(
         alt.Chart(df)
         .mark_line(strokeWidth=2.0, clip=True)
         .encode(
-            x=alt.X("log_lambda:Q", title="log(\u03bb)", scale=alt.Scale(zero=False)),
+            x=alt.X("lambda:Q", title="\u03bb", scale=alt.Scale(zero=False)),
             y=alt.Y("mse:Q", title="Cross-Validated Mean Squared Error", scale=alt.Scale(zero=False)),
             order=alt.Order("order:Q"),
             tooltip=[
                 alt.Tooltip("lambda:Q", title="\u03bb", format=".4g"),
-                alt.Tooltip("log_lambda:Q", title="log(\u03bb)", format=".3f"),
                 alt.Tooltip("mse:Q", title="CV MSE", format=".4f"),
+                alt.Tooltip("lo:Q", title="Lower", format=".4f"),
+                alt.Tooltip("hi:Q", title="Upper", format=".4f"),
             ],
         )
     )
-    marker_df = pl.DataFrame(
-        {
-            "x": [float(np.log(max(lambda_min, 1e-12))), float(np.log(max(lambda_1se, 1e-12)))],
-            "Criterion": ["Min. CV MSE (\u03bb min)", "\u03bb 1 SE"],
-            "lambda_val": [float(lambda_min), float(lambda_1se)],
-        }
-    )
+    sel_order = ["Min. CV MSE", "\u03bb 1 SE"]
+    marker_rows = [
+        {"x": float(val), "Criterion": lbl}
+        for val, lbl in ((lambda_min, sel_order[0]), (lambda_1se, sel_order[1]))
+        if np.isfinite(val)
+    ]
+    sel_dom = [r["Criterion"] for r in marker_rows]
+    sel_colors = ["#E69F00", "#0072B2"][: len(sel_dom)]
     rules = (
-        alt.Chart(marker_df)
+        alt.Chart(pl.DataFrame(marker_rows))
         .mark_rule(strokeDash=[5, 4], strokeWidth=1.6, clip=True)
         .encode(
-            x=alt.X("x:Q", title="log(\u03bb)", scale=alt.Scale(zero=False)),
+            x=alt.X("x:Q", title="\u03bb", scale=alt.Scale(zero=False)),
             color=alt.Color(
                 "Criterion:N",
-                sort=["Min. CV MSE (\u03bb min)", "\u03bb 1 SE"],
+                sort=sel_dom,
+                scale=alt.Scale(domain=sel_dom, range=sel_colors),
                 legend=alt.Legend(title="Selection") if show_legend else None,
             ),
             tooltip=[
-                alt.Tooltip("Criterion:N"),
-                alt.Tooltip("lambda_val:Q", title="\u03bb", format=".4g"),
+                alt.Tooltip("Criterion:N", title="Selection"),
+                alt.Tooltip("x:Q", title="\u03bb", format=".4g"),
             ],
         )
     )
@@ -2783,23 +2864,13 @@ def ml_regression_regularized(data: jasp.Dataset, opts: RegularizedRegressionOpt
         )
 
     if opts.variable_trace:
-        log_lams = [float(np.log(max(l, 1e-12))) for l in fit["lambdas"]]
-        coef_mat: np.ndarray = fit["coef_path"]
-        series_map = {
-            fname: (log_lams, coef_mat[:, j].tolist())
-            for j, fname in enumerate(encoded_names)
-            if j < coef_mat.shape[1]
-        }
-        opt_x = float(np.log(fit["selected_lambda"])) if fit["selected_lambda"] > 1e-12 else None
-        chart = plot_line_curve(
-            series_map,
-            x_title="log(\u03bb)",
-            y_title="Coefficients",
-            legend_title="Feature",
+        chart = _plot_variable_trace(
+            fit["lambdas"],
+            fit["coef_path"],
+            encoded_names,
+            lambda_min=fit["lambda_min"],
+            lambda_1se=fit["lambda_1se"],
             show_legend=opts.variable_trace_legend,
-            optimal_x=opt_x,
-            optimal_label=f"Selected \u03bb = {fit['selected_lambda']:.4g}",
-            width=460,
         )
         report.plot("variable_trace", "Variable Trace Plot", chart)
 
