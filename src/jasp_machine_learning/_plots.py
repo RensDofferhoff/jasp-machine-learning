@@ -401,6 +401,77 @@ def plot_decision_boundary_matrix(
     return mat_chart
 
 
+def _loess_smooth_1d(x: np.ndarray, y: np.ndarray, span: float = 0.75) -> np.ndarray | None:
+    """Tricube-weighted local linear regression (LOESS) matching R `stats::loess`."""
+    n = int(x.size)
+    if n < 5:
+        return None
+    k = max(3, min(n, int(math.ceil(span * n))))
+    y_hat = np.empty(n, dtype=np.float64)
+    for i in range(n):
+        dists = np.abs(x - x[i])
+        idx = np.argpartition(dists, k - 1)[:k]
+        max_d = float(np.max(dists[idx]))
+        if max_d <= 1e-12:
+            y_hat[i] = float(np.mean(y[idx]))
+            continue
+        u = np.clip(dists[idx] / max_d, 0.0, 1.0)
+        w = (1.0 - u**3) ** 3
+        dx = x[idx] - x[i]
+        sw = float(np.sum(w))
+        if sw <= 1e-12:
+            y_hat[i] = float(np.mean(y[idx]))
+            continue
+        swx = float(np.sum(w * dx))
+        swxx = float(np.sum(w * dx * dx))
+        swy = float(np.sum(w * y[idx]))
+        swxy = float(np.sum(w * dx * y[idx]))
+        denom = sw * swxx - swx * swx
+        if abs(denom) > 1e-12:
+            y_hat[i] = (swxx * swy - swx * swxy) / denom
+        else:
+            y_hat[i] = swy / sw
+    return y_hat if np.all(np.isfinite(y_hat)) else None
+
+
+def plot_boosting_oob(
+    trees: list[float] | np.ndarray,
+    oob_improve: list[float] | np.ndarray,
+    *,
+    y_title: str,
+    optimal_x: float | None = None,
+    optimal_label: str | None = None,
+    width: int = 440,
+    height: int = 320,
+) -> alt.LayerChart | alt.Chart:
+    """Boosting Out-of-Bag improvement curve with LOESS smooth trend and y = 0 reference rule."""
+    tx = np.asarray(trees, dtype=np.float64).ravel()
+    ty = np.asarray(oob_improve, dtype=np.float64).ravel()
+    ok = np.isfinite(tx) & np.isfinite(ty)
+    tx, ty = tx[ok], ty[ok]
+    series: dict[str, tuple[list[float] | np.ndarray, list[float] | np.ndarray]] = {
+        "Training OOB": (tx, ty),
+    }
+    if tx.size >= 5:
+        sm = _loess_smooth_1d(tx, ty, span=0.75)
+        if sm is not None:
+            series["Smoothed trend"] = (tx, sm)
+    return plot_line_curve(
+        series,
+        x_title="Number of Trees",
+        y_title=y_title,
+        legend_title="Series",
+        show_legend=True,
+        show_points=tx.size <= 10,
+        optimal_x=optimal_x,
+        optimal_label=optimal_label,
+        zero_rule=True,
+        integer_x=True,
+        width=width,
+        height=height,
+    )
+
+
 def plot_line_curve(
     series_map: dict[str, tuple[list[float] | np.ndarray, list[float] | np.ndarray]],
     *,
@@ -410,31 +481,80 @@ def plot_line_curve(
     show_legend: bool = True,
     show_points: bool = False,
     optimal_x: float | None = None,
+    optimal_y: float | None = None,
     optimal_label: str | None = None,
+    highlight_optimal_point: bool = False,
+    zero_rule: bool = False,
+    integer_x: bool = False,
     log_x: bool = False,
     width: int = 420,
     height: int = 300,
 ) -> alt.LayerChart | alt.Chart:
-    """Versatile single- or multi-series line chart with optional optimal vertical marker."""
+    """Versatile single- or multi-series line chart with optional optimal marker and discrete x support."""
     rows: list[dict[str, Any]] = []
     series_order = list(series_map.keys())
+    all_x: list[float] = []
+    all_y: list[float] = []
     for sname, (xs, ys) in series_map.items():
         for idx, (xv, yv) in enumerate(zip(xs, ys)):
             xf = float(xv)
             yf = float(yv)
             if np.isfinite(xf) and np.isfinite(yf):
                 rows.append({"x": xf, "y": yf, "Series": sname, "Order": idx})
+                all_x.append(xf)
+                all_y.append(yf)
 
     if not rows:
         rows = [{"x": 0.0, "y": 0.0, "Series": series_order[0] if series_order else "Value", "Order": 0}]
+        all_x = [0.0]
+        all_y = [0.0]
 
     df = pl.DataFrame(rows)
-    x_scale = alt.Scale(type="log") if log_x else alt.Scale(zero=False)
+
+    x_axis_kw: dict[str, Any] = {}
+    if log_x:
+        x_scale = alt.Scale(type="log")
+    elif integer_x:
+        x_lo = float(min(all_x))
+        x_hi = float(max(all_x))
+        i_lo = int(math.floor(x_lo))
+        i_hi = int(math.ceil(x_hi))
+        span_i = max(0, i_hi - i_lo)
+        if span_i <= 15:
+            x_axis_kw["axis"] = alt.Axis(values=list(range(i_lo, i_hi + 1)), format="d", tickMinStep=1)
+            pad_x = 0.35 if span_i > 0 else 0.5
+            x_scale = alt.Scale(domain=[float(i_lo) - pad_x, float(i_hi) + pad_x], zero=False, nice=False)
+        else:
+            x_axis_kw["axis"] = alt.Axis(tickMinStep=1)
+            pad_x = max(0.35, 0.02 * float(span_i))
+            x_scale = alt.Scale(domain=[x_lo - pad_x, x_hi + pad_x], zero=False, nice=False)
+    else:
+        x_scale = alt.Scale(zero=False)
+
+    y_lo_v = float(min(all_y))
+    y_hi_v = float(max(all_y))
+    if zero_rule:
+        y_lo_v = min(y_lo_v, 0.0)
+        y_hi_v = max(y_hi_v, 0.0)
+    if y_hi_v - y_lo_v < 1e-9:
+        # Avoid degenerate single-tick y-axis when all values are identical (e.g. flat accuracy = 1.0)
+        if 0.0 <= y_lo_v <= 1.0:
+            dom_lo = max(0.0, round(y_lo_v - 0.4, 2)) if y_lo_v >= 0.6 else max(0.0, y_lo_v - 0.2)
+            dom_hi = min(1.05, y_hi_v + 0.05) if y_hi_v >= 0.95 else min(1.0, y_hi_v + 0.2)
+            y_scale = alt.Scale(domain=[dom_lo, dom_hi], zero=False, nice=False)
+        else:
+            pad_y = max(0.5, 0.1 * abs(y_lo_v))
+            y_scale = alt.Scale(domain=[y_lo_v - pad_y, y_hi_v + pad_y], zero=False)
+    else:
+        y_scale = alt.Scale(zero=False)
+
     multi = len(series_order) > 1
+    x_enc = alt.X("x:Q", title=x_title, scale=x_scale, **x_axis_kw)
+    y_enc = alt.Y("y:Q", title=y_title, scale=y_scale)
 
     enc: dict[str, Any] = {
-        "x": alt.X("x:Q", title=x_title, scale=x_scale),
-        "y": alt.Y("y:Q", title=y_title, scale=alt.Scale(zero=False)),
+        "x": x_enc,
+        "y": y_enc,
         "order": alt.Order("Order:Q"),
         "tooltip": [
             alt.Tooltip("Series:N", title=legend_title),
@@ -449,20 +569,48 @@ def plot_line_curve(
             legend=alt.Legend(title=legend_title) if show_legend else None,
         )
 
+    layers: list[alt.Chart] = []
+
+    if zero_rule:
+        z_rule = (
+            alt.Chart(pl.DataFrame({"y0": [0.0]}))
+            .mark_rule(strokeDash=[5, 4], strokeWidth=1.2, opacity=0.65, clip=True)
+            .encode(y=alt.Y("y0:Q", title=y_title, scale=y_scale))
+        )
+        layers.append(z_rule)
+
     line_chart = alt.Chart(df).mark_line(strokeWidth=2.0, point=show_points, clip=True).encode(**enc)
-    layers: list[alt.Chart] = [line_chart]
+    layers.append(line_chart)
 
     if optimal_x is not None and np.isfinite(optimal_x):
-        rule_df = pl.DataFrame({"opt_x": [float(optimal_x)], "label": [optimal_label or f"Optimal = {optimal_x:.4g}"]})
-        rule = (
-            alt.Chart(rule_df)
-            .mark_rule(strokeDash=[5, 4], strokeWidth=1.5, clip=True)
-            .encode(
-                x=alt.X("opt_x:Q", title=x_title, scale=x_scale),
-                tooltip=[alt.Tooltip("label:N", title="Selected")],
+        opt_lbl = optimal_label or f"Optimal = {optimal_x:.4g}"
+        if highlight_optimal_point and optimal_y is not None and np.isfinite(optimal_y):
+            opt_df = pl.DataFrame({"opt_x": [float(optimal_x)], "opt_y": [float(optimal_y)], "label": [opt_lbl]})
+            opt_pt = (
+                alt.Chart(opt_df)
+                .mark_point(filled=True, size=105, color="#DC2626", stroke="#FFFFFF", strokeWidth=1.5, clip=True)
+                .encode(
+                    x=alt.X("opt_x:Q", title=x_title, scale=x_scale, **x_axis_kw),
+                    y=alt.Y("opt_y:Q", title=y_title, scale=y_scale),
+                    tooltip=[
+                        alt.Tooltip("label:N", title="Selected"),
+                        alt.Tooltip("opt_x:Q", title=x_title, format=".4g"),
+                        alt.Tooltip("opt_y:Q", title=y_title, format=".4g"),
+                    ],
+                )
             )
-        )
-        layers.append(rule)
+            layers.append(opt_pt)
+        else:
+            rule_df = pl.DataFrame({"opt_x": [float(optimal_x)], "label": [opt_lbl]})
+            rule = (
+                alt.Chart(rule_df)
+                .mark_rule(strokeDash=[5, 4], strokeWidth=1.5, clip=True)
+                .encode(
+                    x=alt.X("opt_x:Q", title=x_title, scale=x_scale, **x_axis_kw),
+                    tooltip=[alt.Tooltip("label:N", title="Selected")],
+                )
+            )
+            layers.append(rule)
 
     if len(layers) == 1:
         return line_chart.properties(width=width, height=height)
@@ -492,7 +640,7 @@ def plot_bar_importance(
         alt.Chart(df)
         .mark_bar(clip=True)
         .encode(
-            x=alt.X("Value:Q", title=x_title),
+            x=alt.X("Value:Q", title=x_title, axis=alt.Axis(tickCount=6)),
             y=alt.Y("Feature:N", sort=order, title=y_title),
             tooltip=[
                 alt.Tooltip("Feature:N", title=y_title),
@@ -510,7 +658,7 @@ def plot_decision_tree(
     class_levels: list[str] | None = None,
     max_display_depth: int = 5,
 ) -> alt.LayerChart:
-    """Clean hierarchical node-link Vega-Lite v6 visualization of an sklearn DecisionTree."""
+    """Clean boxed node-link Vega-Lite v6 visualization of an sklearn DecisionTree with clipped edges."""
     tree = tree_estimator.tree_
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
@@ -528,77 +676,153 @@ def plot_decision_tree(
             x_l = _layout(left, depth + 1)
             x_r = _layout(right, depth + 1)
             x = 0.5 * (x_l + x_r)
-            edges.append({"x": x, "y": float(depth), "x2": x_l, "y2": float(depth + 1), "branch": "Yes"})
-            edges.append({"x": x, "y": float(depth), "x2": x_r, "y2": float(depth + 1), "branch": "No"})
+            edges.append({"px": x, "pd": float(depth), "cx": x_l, "cd": float(depth + 1), "branch": "Yes"})
+            edges.append({"px": x, "pd": float(depth), "cx": x_r, "cd": float(depth + 1), "branch": "No"})
 
         n_samples = int(tree.n_node_samples[node_id])
         if is_leaf:
             vals = tree.value[node_id].ravel()
             if class_levels:
-                pred_c = class_levels[int(np.argmax(vals))] if int(np.argmax(vals)) < len(class_levels) else str(int(np.argmax(vals)))
-                lbl = f"{pred_c} (n={n_samples})"
+                pred_c = (
+                    class_levels[int(np.argmax(vals))]
+                    if int(np.argmax(vals)) < len(class_levels)
+                    else str(int(np.argmax(vals)))
+                )
+                top_line = pred_c if len(pred_c) <= 18 else (pred_c[:15] + "...")
+                lbl = f"{top_line}\nn = {n_samples}"
+                tt_lbl = f"{pred_c} (n={n_samples})"
             else:
-                lbl = f"{float(vals[0]):.2f} (n={n_samples})"
+                lbl = f"{float(vals[0]):.2f}\nn = {n_samples}"
+                tt_lbl = f"{float(vals[0]):.2f} (n={n_samples})"
             kind = "Leaf"
         else:
             f_idx = int(tree.feature[node_id])
             fname = feature_names[f_idx] if 0 <= f_idx < len(feature_names) else f"X{f_idx}"
             thr = float(tree.threshold[node_id])
-            lbl = f"{fname} ≤ {thr:.2f}"
+            f_short = fname if len(fname) <= 14 else (fname[:11] + "...")
+            lbl = f"{f_short} \u2264 {thr:.2f}\nn = {n_samples}"
+            tt_lbl = f"{fname} \u2264 {thr:.2f} (n={n_samples})"
             kind = "Split"
 
-        nodes.append({"x": x, "y": float(depth), "label": lbl, "kind": kind, "n": n_samples})
+        nodes.append({"x": x, "depth": float(depth), "label": lbl, "tt_label": tt_lbl, "kind": kind, "n": n_samples})
         return x
 
     _layout(0, 0)
-    max_depth = max((n["y"] for n in nodes), default=1.0)
+    max_depth = max((n["depth"] for n in nodes), default=1.0)
     max_x = max((n["x"] for n in nodes), default=1.0)
+    n_leaves = max(1, leaf_counter[0])
 
-    node_df = pl.DataFrame(nodes)
+    # Flip y so root is at top (y = max_depth) and deepest leaves are at bottom (y = 0)
+    box_hy = 0.24
+    # Horizontal half-width in data coordinates, guaranteed < 0.44 so adjacent leaves never touch
+    max_line_chars = max(
+        (max(len(part) for part in str(nd["label"]).split("\n")) for nd in nodes),
+        default=10,
+    )
+    width = max(500, min(860, int(max(125, max_line_chars * 8.5) * max(2, n_leaves))))
+    height = max(300, min(620, int(105 * (max_depth + 1))))
+
+    x_dom = [-0.6, max(1.0, max_x) + 0.6]
+    y_dom = [-0.45, max(1.0, max_depth) + 0.45]
+    x_span = x_dom[1] - x_dom[0]
+    px_per_x = float(width) / max(1e-6, x_span)
+
+    node_rows: list[dict[str, Any]] = []
+    for nd in nodes:
+        y_val = max_depth - nd["depth"]
+        longest = max(len(part) for part in str(nd["label"]).split("\n"))
+        desired_px = max(68.0, longest * 6.8 + 18.0)
+        box_hx = min(0.43, 0.5 * desired_px / max(1.0, px_per_x))
+        node_rows.append(
+            {
+                "x": nd["x"],
+                "y": y_val,
+                "x1": nd["x"] - box_hx,
+                "x2": nd["x"] + box_hx,
+                "y1": y_val - box_hy,
+                "y2": y_val + box_hy,
+                "label": nd["label"],
+                "tt_label": nd["tt_label"],
+                "kind": nd["kind"],
+                "n": nd["n"],
+            }
+        )
+
+    node_df = pl.DataFrame(node_rows)
+    kind_order = ["Split", "Leaf"]
+    fill_scale = alt.Scale(domain=kind_order, range=["#DBEAFE", "#FEF3C7"])
+    stroke_scale = alt.Scale(domain=kind_order, range=["#1D4ED8", "#D97706"])
+
+    x_enc_none = alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom, nice=False))
+    y_enc_none = alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False))
+
     layers: list[alt.Chart] = []
 
     if edges:
-        edge_df = pl.DataFrame(edges)
+        # Clip edges to terminate cleanly at parent bottom border and child top border
+        clipped_edges = [
+            {
+                "x": e["px"],
+                "y": (max_depth - e["pd"]) - box_hy,
+                "x2": e["cx"],
+                "y2": (max_depth - e["cd"]) + box_hy,
+                "branch": e["branch"],
+            }
+            for e in edges
+        ]
+        edge_df = pl.DataFrame(clipped_edges)
         edge_layer = (
             alt.Chart(edge_df)
-            .mark_rule(strokeWidth=1.5, opacity=0.7, clip=True)
+            .mark_rule(strokeWidth=1.5, opacity=0.75, clip=True)
             .encode(
-                x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
-                y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
+                x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom, nice=False)),
+                y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False)),
                 x2=alt.X2("x2:Q"),
                 y2=alt.Y2("y2:Q"),
             )
         )
         layers.append(edge_layer)
 
-    pts_layer = (
+    box_layer = (
         alt.Chart(node_df)
-        .mark_circle(size=180, clip=True)
+        .mark_rect(cornerRadius=6, strokeWidth=1.4, clip=True)
         .encode(
-            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
-            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
-            color=alt.Color("kind:N", legend=alt.Legend(title="Node")),
+            x=alt.X("x1:Q", axis=None, scale=alt.Scale(domain=x_dom, nice=False)),
+            x2=alt.X2("x2:Q"),
+            y=alt.Y("y1:Q", axis=None, scale=alt.Scale(domain=y_dom, nice=False)),
+            y2=alt.Y2("y2:Q"),
+            fill=alt.Fill("kind:N", sort=kind_order, scale=fill_scale, legend=alt.Legend(title="Node")),
+            stroke=alt.Stroke("kind:N", sort=kind_order, scale=stroke_scale, legend=alt.Legend(title="Node")),
             tooltip=[
-                alt.Tooltip("label:N", title="Rule / Prediction"),
+                alt.Tooltip("tt_label:N", title="Rule / Prediction"),
+                alt.Tooltip("kind:N", title="Node"),
                 alt.Tooltip("n:Q", title="Samples", format="d"),
             ],
         )
     )
     text_layer = (
         alt.Chart(node_df)
-        .mark_text(dy=-12, fontSize=10, clip=True)
+        .mark_text(
+            fontSize=10,
+            fontWeight="bold",
+            align="center",
+            baseline="middle",
+            lineBreak="\n",
+            color="#0F172A",
+            clip=True,
+        )
         .encode(
-            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=[-0.6, max(1.0, max_x) + 0.6])),
-            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=[max(1.0, max_depth) + 0.5, -0.5])),
+            x=x_enc_none,
+            y=y_enc_none,
             text=alt.Text("label:N"),
         )
     )
-    layers.extend([pts_layer, text_layer])
+    layers.extend([box_layer, text_layer])
     return (
         alt.layer(*layers)
-        .resolve_scale(color="shared")
-        .resolve_legend(color="shared")
-        .properties(width=max(420, min(720, int(90 * (max_x + 1)))), height=max(260, int(75 * (max_depth + 1))))
+        .resolve_scale(fill="shared", stroke="shared")
+        .resolve_legend(fill="shared", stroke="shared")
+        .properties(width=width, height=height)
     )
 
 
@@ -609,7 +833,7 @@ def plot_neural_network(
     *,
     max_nodes_per_layer: int = 12,
 ) -> alt.LayerChart:
-    """Clean layered node-link diagram of MLP weights."""
+    """Clean layered node-link diagram of MLP weights with clipped edges and collision-free labels."""
     layer_sizes = [coefs[0].shape[0]] + [w.shape[1] for w in coefs]
     n_layers = len(layer_sizes)
 
@@ -618,13 +842,13 @@ def plot_neural_network(
 
     for l_idx, sz in enumerate(layer_sizes):
         shown = min(sz, max_nodes_per_layer)
-        ys = np.linspace(-1.0, 1.0, shown) if shown > 1 else np.array([0.0])
+        ys = np.linspace(1.0, -1.0, shown) if shown > 1 else np.array([0.0])
         if l_idx == 0:
             l_kind = "Input"
         elif l_idx == n_layers - 1:
             l_kind = "Output"
         else:
-            l_kind = f"Hidden {l_idx}"
+            l_kind = "Hidden"
         for n_i in range(shown):
             x_v = float(l_idx)
             y_v = float(ys[n_i])
@@ -637,23 +861,42 @@ def plot_neural_network(
                 lbl = f"H{l_idx}.{n_i + 1}"
             node_rows.append({"x": x_v, "y": y_v, "label": lbl, "Layer": l_kind})
 
+    width = max(500, 170 * max(2, n_layers - 1))
+    height = max(340, min(560, 48 * max(layer_sizes)))
+    x_dom = [-0.65, float(n_layers - 1) + 0.65]
+    y_dom = [-1.25, 1.25]
+    x_span = x_dom[1] - x_dom[0]
+    y_span = y_dom[1] - y_dom[0]
+
     edge_rows: list[dict[str, Any]] = []
     for l_idx, W in enumerate(coefs):
         s_in = min(W.shape[0], max_nodes_per_layer)
         s_out = min(W.shape[1], max_nodes_per_layer)
         max_abs = float(np.max(np.abs(W[:s_in, :s_out]))) if W.size else 1.0
         max_abs = max(max_abs, 1e-6)
+        r_start_px = 10.5 if l_idx == 0 else 15.0
+        r_end_px = 10.5 if (l_idx + 1) == (n_layers - 1) else 15.0
         for i in range(s_in):
             x1, y1 = pos_map[(l_idx, i)]
             for j in range(s_out):
                 x2, y2 = pos_map[(l_idx + 1, j)]
+                dx_px = (x2 - x1) / x_span * float(width)
+                dy_px = (y2 - y1) / y_span * float(height)
+                len_px = math.hypot(dx_px, dy_px)
+                if len_px > (r_start_px + r_end_px + 2.0):
+                    f0 = r_start_px / len_px
+                    f1 = 1.0 - (r_end_px / len_px)
+                    ex1, ey1 = x1 + f0 * (x2 - x1), y1 + f0 * (y2 - y1)
+                    ex2, ey2 = x1 + f1 * (x2 - x1), y1 + f1 * (y2 - y1)
+                else:
+                    ex1, ey1, ex2, ey2 = x1, y1, x2, y2
                 w = float(W[i, j])
                 edge_rows.append(
                     {
-                        "x": x1,
-                        "y": y1,
-                        "x2": x2,
-                        "y2": y2,
+                        "x": ex1,
+                        "y": ey1,
+                        "x2": ex2,
+                        "y2": ey2,
                         "Weight": w,
                         "AbsWeight": abs(w) / max_abs,
                         "Sign": "Positive" if w >= 0 else "Negative",
@@ -661,43 +904,111 @@ def plot_neural_network(
                 )
 
     node_df = pl.DataFrame(node_rows)
-    edge_df = pl.DataFrame(edge_rows) if edge_rows else pl.DataFrame({"x": [0.0], "y": [0.0], "x2": [1.0], "y2": [0.0], "Weight": [0.0], "AbsWeight": [0.1], "Sign": ["Positive"]})
+    edge_df = (
+        pl.DataFrame(edge_rows)
+        if edge_rows
+        else pl.DataFrame(
+            {"x": [0.0], "y": [0.0], "x2": [1.0], "y2": [0.0], "Weight": [0.0], "AbsWeight": [0.1], "Sign": ["Positive"]}
+        )
+    )
 
-    x_dom = [-0.5, float(n_layers - 1) + 0.5]
-    y_dom = [-1.25, 1.25]
+    x_sc = alt.Scale(domain=x_dom, nice=False)
+    y_sc = alt.Scale(domain=y_dom, nice=False)
 
     edge_layer = (
         alt.Chart(edge_df)
-        .mark_rule(opacity=0.65, clip=True)
+        .mark_rule(opacity=0.68, clip=True)
         .encode(
-            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
-            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
+            x=alt.X("x:Q", axis=None, scale=x_sc),
+            y=alt.Y("y:Q", axis=None, scale=y_sc),
             x2=alt.X2("x2:Q"),
             y2=alt.Y2("y2:Q"),
-            strokeWidth=alt.StrokeWidth("AbsWeight:Q", scale=alt.Scale(range=[0.5, 3.5]), legend=None),
-            color=alt.Color("Sign:N", legend=alt.Legend(title="Weight Sign")),
+            strokeWidth=alt.StrokeWidth("AbsWeight:Q", scale=alt.Scale(range=[0.6, 3.2]), legend=None),
+            color=alt.Color(
+                "Sign:N",
+                sort=["Positive", "Negative"],
+                scale=alt.Scale(domain=["Positive", "Negative"], range=["#0072B2", "#D55E00"]),
+                legend=alt.Legend(title="Weight Sign"),
+            ),
             tooltip=[alt.Tooltip("Weight:Q", format=".4f")],
         )
     )
-    node_layer = (
-        alt.Chart(node_df)
-        .mark_circle(size=220, stroke="white", strokeWidth=1.2, clip=True)
-        .encode(
-            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
-            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
-            tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
+
+    io_df = node_df.filter(pl.col("Layer") != "Hidden")
+    hid_df = node_df.filter(pl.col("Layer") == "Hidden")
+    in_df = node_df.filter(pl.col("Layer") == "Input")
+    out_df = node_df.filter(pl.col("Layer") == "Output")
+
+    layers: list[alt.Chart] = [edge_layer]
+
+    if io_df.height > 0:
+        layers.append(
+            alt.Chart(io_df)
+            .mark_circle(size=240, stroke="#FFFFFF", strokeWidth=1.2, clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                fill=alt.Fill(
+                    "Layer:N",
+                    sort=["Input", "Hidden", "Output"],
+                    scale=alt.Scale(domain=["Input", "Hidden", "Output"], range=["#E69F00", "#0284C7", "#009E73"]),
+                    legend=alt.Legend(title="Layer"),
+                ),
+                tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
+            )
         )
-    )
-    text_layer = (
-        alt.Chart(node_df)
-        .mark_text(dy=-14, fontSize=10, clip=True)
-        .encode(
-            x=alt.X("x:Q", axis=None, scale=alt.Scale(domain=x_dom)),
-            y=alt.Y("y:Q", axis=None, scale=alt.Scale(domain=y_dom)),
-            text=alt.Text("label:N"),
+    if hid_df.height > 0:
+        layers.append(
+            alt.Chart(hid_df)
+            .mark_circle(size=660, stroke="#FFFFFF", strokeWidth=1.3, clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                fill=alt.Fill(
+                    "Layer:N",
+                    sort=["Input", "Hidden", "Output"],
+                    scale=alt.Scale(domain=["Input", "Hidden", "Output"], range=["#E69F00", "#0284C7", "#009E73"]),
+                    legend=alt.Legend(title="Layer"),
+                ),
+                tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
+            )
         )
+        layers.append(
+            alt.Chart(hid_df)
+            .mark_text(fontSize=9.5, fontWeight="bold", align="center", baseline="middle", color="#FFFFFF", clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                text=alt.Text("label:N"),
+            )
+        )
+    if in_df.height > 0:
+        layers.append(
+            alt.Chart(in_df)
+            .mark_text(align="right", dx=-14, baseline="middle", fontSize=10.5, fontWeight="bold", clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                text=alt.Text("label:N"),
+            )
+        )
+    if out_df.height > 0:
+        layers.append(
+            alt.Chart(out_df)
+            .mark_text(align="left", dx=14, baseline="middle", fontSize=10.5, fontWeight="bold", clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                text=alt.Text("label:N"),
+            )
+        )
+
+    return (
+        alt.layer(*layers)
+        .resolve_scale(color="independent", fill="shared")
+        .resolve_legend(color="independent", fill="shared")
+        .properties(width=width, height=height)
     )
-    return alt.layer(edge_layer, node_layer, text_layer).properties(width=460, height=340)
 
 
 # ---------------------------------------------------------------------------

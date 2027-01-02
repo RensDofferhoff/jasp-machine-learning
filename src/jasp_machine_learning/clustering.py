@@ -2055,6 +2055,16 @@ def _emit_shared_clustering_report(
         if series_map:
             crit_map = {"aic": "AIC", "bic": "BIC", "silhouette": "Silhouette"}
             crit_lbl = crit_map.get(opts.model_optimization_method.lower(), "BIC")
+            crit_key = opts.model_optimization_method.lower()
+            opt_y_cl: float | None = None
+            if crit_key in ("aic", "bic") and crit_key in sweep:
+                try:
+                    k_idx = list(ks).index(n_clusters)
+                    cand_y = sweep[crit_key][k_idx]
+                    if cand_y is not None and np.isfinite(cand_y):
+                        opt_y_cl = float(cand_y)
+                except (ValueError, IndexError):
+                    opt_y_cl = None
             elbow_chart = plot_line_curve(
                 series_map,
                 x_title="Number of Clusters",
@@ -2062,7 +2072,10 @@ def _emit_shared_clustering_report(
                 legend_title="Criterion",
                 show_points=True,
                 optimal_x=float(n_clusters),
-                optimal_label=f"Optimal {crit_lbl} (K = {n_clusters})",
+                optimal_y=opt_y_cl,
+                optimal_label=f"Lowest {crit_lbl} (K = {n_clusters})",
+                highlight_optimal_point=(opt_y_cl is not None),
+                integer_x=True,
             )
             report.plot("elbow_method_plot", "Elbow Method Plot", elbow_chart)
 

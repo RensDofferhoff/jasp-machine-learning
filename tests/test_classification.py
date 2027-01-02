@@ -1330,3 +1330,153 @@ def test_qml_options_zero_warnings_for_all_10_analyses() -> None:
         found = set(name_re.findall(qml_path.read_text())) - {"variables"}
         missing = sorted(found - known_names)
         assert not missing, f"{analysis_name}.qml controls missing from OptionsModel: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# 8. Wave 4 P1 Plot Parity Regression Tests
+# ---------------------------------------------------------------------------
+
+
+def test_wave4_p1_ml_plot_parity_fixes() -> None:
+    from jasp_machine_learning._plots import (
+        plot_bar_importance,
+        plot_boosting_oob,
+        plot_line_curve,
+    )
+
+    df = _make_four_feature_multiclass_df()
+
+    # 1. Boosting OOB: 2x multinomial deviance scale + LOESS smooth + y=0 rule + integer x
+    r_boost = jt.run(
+        ml_classification_boosting,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "shrinkage": 0.1,
+            "interactionDepth": 2,
+            "minObservationsInNode": 5,
+            "baggingFraction": 0.6,
+            "setSeed": True,
+            "seed": 42,
+            "outOfBagImprovementPlot": True,
+        },
+    )
+    assert_valid_document(r_boost.document)
+    oob_spec = r_boost.plot("oob_improvement").spec
+    assert "layer" in oob_spec
+    oob_marks = [ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"] for ly in oob_spec["layer"]]
+    assert "rule" in oob_marks and "line" in oob_marks
+    line_ly = next(ly for ly in oob_spec["layer"] if (ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"]) == "line")
+    assert line_ly["encoding"]["color"]["sort"] == ["Training OOB", "Smoothed trend"]
+    assert line_ly["encoding"]["x"]["axis"]["tickMinStep"] == 1
+    oob_rows = oob_spec["datasets"][line_ly["data"]["name"]]
+    train_oob_ys = [row["y"] for row in oob_rows if row["Series"] == "Training OOB"]
+    assert max(train_oob_ys) > 0.25  # 2x multinomial deviance scale (was ~0.18 before fix)
+
+    # 2. Decision Tree: boxed rounded rect nodes + clipped edges + centered multiline text
+    r_dt = jt.run(
+        ml_classification_decision_tree,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "complexityParameter": 0.01,
+            "setSeed": True,
+            "seed": 42,
+            "decisionTreePlot": True,
+        },
+    )
+    assert_valid_document(r_dt.document)
+    dt_spec = r_dt.plot("decision_tree_plot").spec
+    dt_marks = [ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"] for ly in dt_spec["layer"]]
+    assert dt_marks == ["rule", "rect", "text"]
+    rect_ly = dt_spec["layer"][1]
+    assert rect_ly["mark"]["cornerRadius"] == 6
+    assert rect_ly["encoding"]["fill"]["legend"]["title"] == "Node"
+    assert rect_ly["encoding"]["stroke"]["legend"]["title"] == "Node"
+    text_ly = dt_spec["layer"][2]
+    assert text_ly["mark"]["baseline"] == "middle" and text_ly["mark"]["lineBreak"] == "\n"
+
+    # 3. Neural Network: clipped edges + non-overlapping left/right/centered labels
+    r_nn = jt.run(
+        ml_classification_neural_network,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "layers": [{"nodes": 3}],
+            "setSeed": True,
+            "seed": 42,
+            "networkGraph": True,
+        },
+    )
+    assert_valid_document(r_nn.document)
+    nn_spec = r_nn.plot("network_graph").spec
+    nn_text_aligns = [
+        ly["mark"].get("align")
+        for ly in nn_spec["layer"]
+        if (ly["mark"]["type"] if isinstance(ly["mark"], dict) else ly["mark"]) == "text"
+    ]
+    assert {"center", "right", "left"}.issubset(set(nn_text_aligns))
+
+    # 4. KNN & Elbow integer x ticks, domain padding, and flat-y guard
+    flat_spec = plot_line_curve(
+        {"Validation set": ([1, 2, 3, 4, 5, 6], [1.0] * 6), "Training set": ([1, 2, 3, 4, 5, 6], [1.0] * 6)},
+        x_title="Number of Nearest Neighbors",
+        y_title="Classification Accuracy",
+        optimal_x=1.0,
+        optimal_y=1.0,
+        highlight_optimal_point=True,
+        integer_x=True,
+        show_points=True,
+    ).to_dict()
+    f_line = flat_spec["layer"][0]
+    assert f_line["encoding"]["x"]["axis"]["values"] == [1, 2, 3, 4, 5, 6]
+    assert f_line["encoding"]["x"]["scale"]["domain"][0] < 1.0
+    assert f_line["encoding"]["x"]["scale"]["domain"][1] > 6.0
+    y_dom = f_line["encoding"]["y"]["scale"]["domain"]
+    assert y_dom[1] - y_dom[0] >= 0.3  # expanded away from single-tick 1.0
+
+    # 5. Random Forest: Breiman OOB MDA non-degenerate & importance bar ticks spaced (tickCount=6)
+    r_rf = jt.run(
+        ml_classification_random_forest,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "baggingFraction": 0.6,
+            "noOfPredictors": "auto",
+            "setSeed": True,
+            "seed": 42,
+            "accuracyDecreasePlot": True,
+            "purityIncreasePlot": True,
+        },
+    )
+    assert_valid_document(r_rf.document)
+    acc_spec = r_rf.plot("accuracy_decrease").spec
+    assert acc_spec["encoding"]["x"]["axis"]["tickCount"] == 6
+    acc_rows = acc_spec["datasets"][acc_spec["data"]["name"]]
+    assert sum(1 for row in acc_rows if row["Value"] > 0.01) >= 3
+
+    # Also verify standalone helper exports
+    assert "layer" in plot_boosting_oob([1, 2, 3, 4, 5, 6], [0.4, 0.3, 0.2, 0.1, 0.05, 0.02], y_title="OOB").to_dict()
+    assert plot_bar_importance(["a", "b"], [0.4, 0.2], x_title="Score").to_dict()["encoding"]["x"]["axis"]["tickCount"] == 6

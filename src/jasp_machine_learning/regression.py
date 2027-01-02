@@ -34,6 +34,7 @@ from ._common import (
 )
 from ._plots import (
     plot_bar_importance,
+    plot_boosting_oob,
     plot_decision_tree,
     plot_line_curve,
     plot_neural_network,
@@ -589,12 +590,10 @@ def ml_regression_boosting(data: jasp.Dataset, opts: BoostingRegressionOptions) 
                 if fit["oob_is_fallback"]
                 else f"OOB Change in {fit['dist_label']} Deviance"
             )
-            chart = plot_line_curve(
-                {"Improvement": (xs, oob_vals)},
-                x_title="Number of Trees",
+            chart = plot_boosting_oob(
+                xs,
+                oob_vals,
                 y_title=y_label,
-                show_legend=False,
-                show_points=len(xs) <= 10,
                 optimal_x=float(fit["best_trees"]) if not is_manual else None,
                 optimal_label=f"Selected = {fit['best_trees']}",
             )
@@ -1171,15 +1170,21 @@ def ml_regression_knn(data: jasp.Dataset, opts: KnnRegressionOptions) -> jasp.Re
             series["Training set"] = (fit["k_grid"], fit["train_mse_curve"])
         else:
             series["Cross-validation"] = (fit["k_grid"], fit["val_mse_curve"])
+        opt_y_mse: float | None = None
+        if fit["best_k"] in fit["k_grid"]:
+            opt_y_mse = float(fit["val_mse_curve"][fit["k_grid"].index(fit["best_k"])])
         chart = plot_line_curve(
             series,  # type: ignore[arg-type]
             x_title="Number of Nearest Neighbors (k)",
             y_title="Mean Squared Error",
             legend_title="Set",
             show_legend=True,
-            show_points=len(fit["k_grid"]) <= 20,
+            show_points=len(fit["k_grid"]) <= 25,
             optimal_x=float(fit["best_k"]),
+            optimal_y=opt_y_mse,
             optimal_label=f"Optimal k = {fit['best_k']}",
+            highlight_optimal_point=True,
+            integer_x=True,
         )
         report.plot("error_vs_k", "Mean Squared Error Plot", chart)
 

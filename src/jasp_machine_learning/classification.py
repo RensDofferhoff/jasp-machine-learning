@@ -48,6 +48,7 @@ from ._common import (
 from ._model_artifact import predict_from_estimator
 from ._plots import (
     plot_bar_importance,
+    plot_boosting_oob,
     plot_decision_tree,
     plot_line_curve,
     plot_neural_network,
@@ -620,11 +621,16 @@ def _step_fit_boosting_clf(
     n_train_disp = int(X_train_val.shape[0])
     n_valid_disp = 0
 
+    # sklearn's HalfMultinomialLoss (n_classes > 2) records 1x log_loss rather than 2x multinomial deviance,
+    # whereas HalfBinomialLoss (n_classes == 2) already scales by 2. Scale multiclass train/OOB by 2.0 so
+    # both deviance and OOB improvement match Classic/R gbm multinomial deviance (-2 * mean(log p)).
+    dev_scale = 2.0 if n_classes > 2 else 1.0
+
     if is_manual:
         best_trees = max(1, int(no_of_trees))
         clf = _make_gb(best_trees, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
-        train_dev = np.asarray(clf.train_score_, dtype=np.float64)
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros_like(train_dev)), dtype=np.float64)
+        train_dev = np.asarray(clf.train_score_, dtype=np.float64) * dev_scale
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros_like(train_dev)), dtype=np.float64) * dev_scale
     elif model_valid == "validationKFold":
         max_t = max(2, int(max_trees))
         splits = make_cv_splits(
@@ -666,12 +672,12 @@ def _step_fit_boosting_clf(
         n_train_disp = int(X_train_val.shape[0]) - n_valid_disp
         clf = _make_gb(best_trees, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
         gb_full_for_curve = _make_gb(max_t, X_train_val.shape[0], seed).fit(X_train_val, y_train_val)
-        train_dev = np.asarray(gb_full_for_curve.train_score_, dtype=np.float64)
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64)
+        train_dev = np.asarray(gb_full_for_curve.train_score_, dtype=np.float64) * dev_scale
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * dev_scale
     else:
         max_t = max(2, int(max_trees))
         gb_full = _make_gb(max_t, X_train.shape[0], seed).fit(X_train, y_train)
-        train_dev = np.asarray(gb_full.train_score_, dtype=np.float64)
+        train_dev = np.asarray(gb_full.train_score_, dtype=np.float64) * dev_scale
         if X_val.shape[0] > 0:
             v_devs: list[float] = []
             v_accs: list[float] = []
@@ -691,7 +697,7 @@ def _step_fit_boosting_clf(
         else:
             best_trees = max_t
         clf = _make_gb(best_trees, X_train.shape[0], seed).fit(X_train, y_train)
-        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64)
+        oob_imp = np.asarray(getattr(clf, "oob_improvement_", np.zeros(best_trees)), dtype=np.float64) * dev_scale
 
     test_pred_idx, test_proba = _predict_indices_and_proba(clf, X_test, n_classes)
     all_pred_idx, all_proba = _predict_indices_and_proba(clf, X_all, n_classes)
@@ -824,12 +830,10 @@ def ml_classification_boosting(
         report.plot(
             "oob_improvement",
             "Out-of-bag Improvement Plot",
-            plot_line_curve(
-                {"OOB Improvement": (xs, oob)},
-                x_title="Number of Trees",
+            plot_boosting_oob(
+                xs,
+                oob,
                 y_title=f"OOB Change in {dev_kind} Deviance",
-                show_legend=False,
-                show_points=oob.size <= 10,
             ),
         )
 
@@ -1441,6 +1445,8 @@ def ml_classification_knn(
         }
         if res["train_accs"] is not None:
             series["Training set"] = (res["k_grid"].astype(np.float64), res["train_accs"])
+        k_matches = np.flatnonzero(res["k_grid"] == best_k)
+        opt_y_val = float(res["val_accs"][int(k_matches[0])]) if k_matches.size > 0 else None
         report.plot(
             "error_vs_k",
             "Classification Accuracy Plot",
@@ -1450,7 +1456,10 @@ def ml_classification_knn(
                 y_title="Classification Accuracy",
                 legend_title="Set",
                 optimal_x=float(best_k),
+                optimal_y=opt_y_val,
                 optimal_label=f"Optimal k = {best_k}",
+                highlight_optimal_point=True,
+                integer_x=True,
                 show_points=res["k_grid"].size <= 25,
             ),
         )
@@ -3276,9 +3285,10 @@ def _step_fit_rf_clf(
     n_valid_disp = 0
 
     if is_manual:
+        fit_X, fit_y = X_train_val, y_train_val
         best_trees = max(1, int(no_of_trees))
         clf, tree_steps, oob_curve, val_curve = _fit_sweep(
-            X_train_val, y_train_val, np.zeros((0, p_enc)), np.array([], dtype=np.int64), best_trees
+            fit_X, fit_y, np.zeros((0, p_enc)), np.array([], dtype=np.int64), best_trees
         )
         oob_acc = float(getattr(clf, "oob_score_", np.nan))
     else:
@@ -3312,30 +3322,59 @@ def _step_fit_rf_clf(
         n_train_disp = int(fit_X.shape[0])
         n_valid_disp = int(X_val.shape[0])
 
-    # Node purity & fast permutation accuracy decrease per raw feature group
+    # Node purity & Breiman per-tree OOB permutation Mean Decrease in Accuracy per raw feature group
     purity_raw = _aggregate_by_feature_groups(
         np.asarray(clf.feature_importances_, dtype=np.float64),
         [list(g) for g in col_groups],
     )
-    eval_X, eval_y = (X_val, y_val) if X_val.shape[0] >= 5 else (X_test, np.array([], dtype=np.int64))
-    # Use training set if no validation set so we never leak test labels into model plots
-    if eval_y.size == 0:
-        eval_X, eval_y = (X_train_val, y_train_val)
-    base_acc = float(np.mean(clf.predict(eval_X) == eval_y))
     rng = np.random.default_rng(seed)
     acc_dec = np.zeros(len(col_groups), dtype=np.float64)
-    n_perm = 8
-    for f_i, grp in enumerate(col_groups):
-        if not grp:
-            continue
-        drops = np.empty(n_perm, dtype=np.float64)
-        for b in range(n_perm):
-            Xp = eval_X.copy()
-            perm = rng.permutation(eval_X.shape[0])
-            for c_idx in grp:
-                Xp[:, c_idx] = Xp[perm, c_idx]
-            drops[b] = base_acc - float(np.mean(clf.predict(Xp) == eval_y))
-        acc_dec[f_i] = float(np.mean(drops))
+    used_oob_mda = False
+    try:
+        est_samples = getattr(clf, "estimators_samples_", None)
+        if est_samples is not None and len(est_samples) == len(clf.estimators_) and fit_X.shape[0] >= 3:
+            all_idx = np.arange(fit_X.shape[0], dtype=np.intp)
+            classes_arr = np.asarray(clf.classes_)
+            n_valid_trees = 0
+            for est, samp in zip(clf.estimators_, est_samples):
+                oob_idx = np.setdiff1d(all_idx, np.asarray(samp, dtype=np.intp), assume_unique=False)
+                if oob_idx.size < 2:
+                    continue
+                Xo = fit_X[oob_idx]
+                yo = fit_y[oob_idx]
+                base_pred = classes_arr[np.asarray(est.predict(Xo), dtype=np.intp)]
+                base_t = float(np.mean(base_pred == yo))
+                for f_i, grp in enumerate(col_groups):
+                    if not grp:
+                        continue
+                    Xp = Xo.copy()
+                    perm = rng.permutation(oob_idx.size)
+                    for c_idx in grp:
+                        Xp[:, c_idx] = Xp[perm, c_idx]
+                    p_pred = classes_arr[np.asarray(est.predict(Xp), dtype=np.intp)]
+                    acc_dec[f_i] += base_t - float(np.mean(p_pred == yo))
+                n_valid_trees += 1
+            if n_valid_trees > 0:
+                acc_dec /= float(n_valid_trees)
+                used_oob_mda = True
+    except Exception:
+        used_oob_mda = False
+
+    if not used_oob_mda:
+        eval_X, eval_y = (X_val, y_val) if X_val.shape[0] >= 5 else (fit_X, fit_y)
+        base_acc = float(np.mean(clf.predict(eval_X) == eval_y))
+        n_perm = 8
+        for f_i, grp in enumerate(col_groups):
+            if not grp:
+                continue
+            drops = np.empty(n_perm, dtype=np.float64)
+            for b in range(n_perm):
+                Xp = eval_X.copy()
+                perm = rng.permutation(eval_X.shape[0])
+                for c_idx in grp:
+                    Xp[:, c_idx] = Xp[perm, c_idx]
+                drops[b] = base_acc - float(np.mean(clf.predict(Xp) == eval_y))
+            acc_dec[f_i] = float(np.mean(drops))
 
     test_pred_idx, test_proba = _predict_indices_and_proba(clf, X_test, n_classes)
     all_pred_idx, all_proba = _predict_indices_and_proba(clf, X_all, n_classes)
