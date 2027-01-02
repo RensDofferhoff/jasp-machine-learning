@@ -9,8 +9,10 @@ from typing import Any, Callable, Literal
 import numpy as np
 import polars as pl
 from pydantic import Field
+from scipy import stats
 from sklearn.metrics import log_loss, roc_auc_score, roc_curve
 from sklearn.model_selection import KFold, LeaveOneOut, StratifiedKFold, train_test_split
+from sklearn.neighbors import NearestNeighbors
 
 import jasp
 from jasp_stats import safe_corrcoef_pair, safe_mean, safe_mean_and_std, safe_std
@@ -1320,18 +1322,27 @@ def add_classification_common_outputs(
             plot_roc_curves(roc_data, target_name=prep.target_name),
         )
 
-    if opts.andrews_curve and prep.X_test.shape[1] >= 1:
-        y_test_labels = [prep.class_levels[int(i)] for i in prep.y_test]
-        report.plot(
-            "andrews_curve",
-            "Andrews Curves Plot",
-            plot_andrews_curves(
-                prep.X_test,
-                y_test_labels,
-                class_levels=prep.class_levels,
-                target_name=prep.target_name,
-            ),
-        )
+    if opts.andrews_curve:
+        if prep.X_all.shape[1] < 2:
+            report.callout(
+                "andrews_info",
+                "Andrews curves require a minimum of 2 feature variables.",
+                level="info",
+                title="Andrews Curves Plot",
+            )
+        else:
+            y_all_labels = [prep.class_levels[int(i)] for i in prep.y_all]
+            report.plot(
+                "andrews_curve",
+                "Andrews Curves Plot",
+                plot_andrews_curves(
+                    prep.X_all,
+                    y_all_labels,
+                    class_levels=prep.class_levels,
+                    target_name=prep.target_name,
+                    seed=effective_seed(opts.set_seed, opts.seed),
+                ),
+            )
 
     if opts.decision_boundary:
         num_indices = [
@@ -1520,3 +1531,209 @@ def emit_supervised_exports(
             ),
         )
         emit_trained_model_dataset(report, artifact, custom_title=opts.save_model_title)
+
+
+# ---------------------------------------------------------------------------
+# kknn-exact Weighted k-Nearest Neighbors (k+1 bandwidth normalization)
+# ---------------------------------------------------------------------------
+
+
+_KKNN_KERNELS = frozenset(
+    {
+        "rectangular",
+        "triangular",
+        "epanechnikov",
+        "biweight",
+        "triweight",
+        "cos",
+        "inv",
+        "gaussian",
+        "rank",
+        "optimal",
+    }
+)
+
+
+def compute_kknn_weights(
+    d_k: np.ndarray,
+    maxdist: np.ndarray,
+    kernel: str = "rectangular",
+    n_features: int = 1,
+) -> np.ndarray:
+    """Compute exact `kknn::kknn` kernel weights normalizing `d_k` by the `(k+1)`-th neighbor distance."""
+    d_arr = np.asarray(d_k, dtype=np.float64)
+    n_q, k = d_arr.shape
+    if k == 0 or n_q == 0:
+        return np.ones_like(d_arr)
+
+    kern = str(kernel or "rectangular").lower()
+    if kern not in _KKNN_KERNELS:
+        kern = "rectangular"
+
+    if kern == "rectangular":
+        return np.ones((n_q, k), dtype=np.float64)
+
+    if kern == "rank":
+        ranks = stats.rankdata(d_arr, method="average", axis=1)
+        return np.maximum((float(k) + 1.0) - ranks, 1e-12)
+
+    if kern == "optimal":
+        d_eff = max(1, int(n_features))
+        r = np.arange(1, k + 1, dtype=np.float64)
+        # Exact Samworth (2012) / kknn:::optKernel(k, d)
+        opt_w = (1.0 / float(k)) * (
+            1.0
+            + d_eff / 2.0
+            - (d_eff / (2.0 * (float(k) ** (2.0 / d_eff))))
+            * (r ** (1.0 + 2.0 / d_eff) - (r - 1.0) ** (1.0 + 2.0 / d_eff))
+        )
+        opt_w = np.maximum(opt_w, 1e-12)
+        order = np.argsort(d_arr, axis=1, kind="mergesort")
+        w = np.empty((n_q, k), dtype=np.float64)
+        row_idx = np.arange(n_q)[:, None]
+        w[row_idx, order] = opt_w[None, :]
+        return w
+
+    md = np.maximum(np.asarray(maxdist, dtype=np.float64).reshape(n_q, 1), 1e-6)
+    u = np.clip(d_arr / md, 1e-6, 1.0 - 1e-6)
+
+    if kern == "inv":
+        w = 1.0 / u
+    elif kern == "triangular":
+        w = 1.0 - u
+    elif kern == "epanechnikov":
+        w = 0.75 * (1.0 - u * u)
+    elif kern == "biweight":
+        w = (15.0 / 16.0) * (1.0 - u * u) ** 2
+    elif kern == "triweight":
+        w = (35.0 / 32.0) * (1.0 - u * u) ** 3
+    elif kern == "cos":
+        w = np.cos(u * (np.pi / 2.0))
+    elif kern == "gaussian":
+        alpha = 1.0 / (2.0 * (float(k) + 1.0))
+        qua = abs(float(stats.norm.ppf(alpha)))
+        w = stats.norm.pdf(u * qua)
+    else:
+        w = np.ones((n_q, k), dtype=np.float64)
+
+    w = np.where(np.isfinite(w) & (w > 0.0), w, 1e-12)
+    return w
+
+
+class JaspWeightedKnnRegressor:
+    """Picklable `kknn`-compatible kNN regressor using `(k+1)`-th neighbor bandwidth normalization."""
+
+    def __init__(
+        self,
+        n_neighbors: int = 3,
+        kernel: str = "rectangular",
+        p: float = 2.0,
+    ) -> None:
+        self.n_neighbors = max(1, int(n_neighbors))
+        kern = str(kernel or "rectangular").lower()
+        self.kernel = kern if kern in _KKNN_KERNELS else "rectangular"
+        self.p = max(1.0, float(p))
+        self._nn: NearestNeighbors | None = None
+        self._y_train: np.ndarray = np.zeros(0, dtype=np.float64)
+        self._n_train: int = 0
+        self._n_features: int = 1
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> JaspWeightedKnnRegressor:
+        X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(-1, 1)
+        self._n_train, self._n_features = X_arr.shape
+        self._y_train = np.asarray(y, dtype=np.float64).ravel().copy()
+        self._nn = NearestNeighbors(metric="minkowski", p=self.p).fit(X_arr)
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        assert self._nn is not None
+        X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(-1, 1)
+        if X_arr.shape[0] == 0:
+            return np.zeros(0, dtype=np.float64)
+
+        k = max(1, min(self.n_neighbors, self._n_train))
+        k_query = min(k + 1, self._n_train)
+        dists, indices = self._nn.kneighbors(X_arr, n_neighbors=k_query, return_distance=True)
+        d_k = dists[:, :k]
+        idx_k = indices[:, :k]
+        if k_query > k:
+            maxdist = dists[:, k : k + 1]
+        else:
+            maxdist = np.max(d_k, axis=1, keepdims=True) * 1.0001
+        w = compute_kknn_weights(d_k, maxdist, self.kernel, n_features=self._n_features)
+        y_nb = self._y_train[idx_k]
+        w_sum = np.maximum(np.sum(w, axis=1), 1e-12)
+        return np.sum(w * y_nb, axis=1) / w_sum
+
+
+class JaspWeightedKnnClassifier:
+    """Picklable `kknn`-compatible kNN classifier using `(k+1)`-th neighbor bandwidth normalization."""
+
+    def __init__(
+        self,
+        n_neighbors: int = 3,
+        kernel: str = "rectangular",
+        p: float = 2.0,
+    ) -> None:
+        self.n_neighbors = max(1, int(n_neighbors))
+        kern = str(kernel or "rectangular").lower()
+        self.kernel = kern if kern in _KKNN_KERNELS else "rectangular"
+        self.p = max(1.0, float(p))
+        self._nn: NearestNeighbors | None = None
+        self._y_train: np.ndarray = np.zeros(0, dtype=np.int64)
+        self.classes_: np.ndarray = np.zeros(0, dtype=np.int64)
+        self._n_train: int = 0
+        self._n_features: int = 1
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> JaspWeightedKnnClassifier:
+        X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(-1, 1)
+        self._n_train, self._n_features = X_arr.shape
+        self._y_train = np.asarray(y, dtype=np.int64).ravel().copy()
+        self.classes_ = np.unique(self._y_train)
+        self._nn = NearestNeighbors(metric="minkowski", p=self.p).fit(X_arr)
+        return self
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        assert self._nn is not None
+        X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(-1, 1)
+        n_q = X_arr.shape[0]
+        n_cls = self.classes_.size
+        if n_q == 0:
+            return np.zeros((0, n_cls), dtype=np.float64)
+
+        k = max(1, min(self.n_neighbors, self._n_train))
+        k_query = min(k + 1, self._n_train)
+        dists, indices = self._nn.kneighbors(X_arr, n_neighbors=k_query, return_distance=True)
+        d_k = dists[:, :k]
+        idx_k = indices[:, :k]
+        if k_query > k:
+            maxdist = dists[:, k : k + 1]
+        else:
+            maxdist = np.max(d_k, axis=1, keepdims=True) * 1.0001
+        w = compute_kknn_weights(d_k, maxdist, self.kernel, n_features=self._n_features)
+        y_nb = self._y_train[idx_k]
+
+        probs = np.zeros((n_q, n_cls), dtype=np.float64)
+        for c_i, c_val in enumerate(self.classes_):
+            probs[:, c_i] = np.sum(w * (y_nb == c_val), axis=1)
+        row_sums = np.sum(probs, axis=1, keepdims=True)
+        valid = row_sums.ravel() > 0.0
+        if np.any(valid):
+            probs[valid] /= row_sums[valid]
+        if np.any(~valid) and n_cls > 0:
+            probs[~valid] = 1.0 / float(n_cls)
+        return probs
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        probs = self.predict_proba(X)
+        if probs.shape[0] == 0:
+            return np.zeros(0, dtype=np.int64)
+        return self.classes_[np.argmax(probs, axis=1)]

@@ -37,6 +37,7 @@ from jasp_stats import (
 
 from ._common import (
     ClassificationBaseOptions,
+    JaspWeightedKnnClassifier,
     PreparedSupervisedData,
     add_classification_common_outputs,
     coerce_layers,
@@ -1235,14 +1236,12 @@ def _step_fit_knn_clf(
     no_of_folds: int,
     seed: int,
 ) -> dict[str, Any]:
-    weight_fn: Any = "uniform" if kernel == "rectangular" else KnnKernelWeights(kernel)
     p_eff = 1 if int(p_dist) == 1 else 2
 
-    def _make_knn(k_val: int) -> KNeighborsClassifier:
-        return KNeighborsClassifier(
+    def _make_knn(k_val: int) -> JaspWeightedKnnClassifier:
+        return JaspWeightedKnnClassifier(
             n_neighbors=max(1, int(k_val)),
-            weights=weight_fn,
-            metric="minkowski",
+            kernel=kernel,
             p=p_eff,
         )
 
@@ -1266,7 +1265,7 @@ def _step_fit_knn_clf(
             seed=seed,
         )
         min_fold_train = min(tr.size for tr, _ in splits)
-        max_k = max(1, min(int(max_k_opt), max(1, min_fold_train)))
+        max_k = max(1, min(int(max_k_opt), max(1, min_fold_train - 1)))
         k_grid = np.arange(1, max_k + 1, dtype=np.int64)
         val_accs = np.zeros(k_grid.size, dtype=np.float64)
         for i, k_val in enumerate(k_grid):
@@ -1410,14 +1409,12 @@ def ml_classification_knn(
     )
 
     best_k = res["best_k"]
-    weight_fn: Any = "uniform" if kernel == "rectangular" else KnnKernelWeights(kernel)
     p_eff = 1 if opts.distance_parameter_manual == 1 else 2
 
     def _fit_2d(x2: np.ndarray, y2: np.ndarray) -> Any:
-        return KNeighborsClassifier(
+        return JaspWeightedKnnClassifier(
             n_neighbors=max(1, min(best_k, x2.shape[0])),
-            weights=weight_fn,
-            metric="minkowski",
+            kernel=kernel,
             p=p_eff,
         ).fit(x2, y2)
 

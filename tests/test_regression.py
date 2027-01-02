@@ -788,3 +788,51 @@ def test_step_cache_hit_when_toggling_display_options(name: str, fn: Any, tmp_pa
     assert r2.stats.hits >= 1, f"{name} did not hit CAS on display-option toggle: {r2.stats}"
     assert r2.stats.misses_persisted == 0
     assert_valid_document(r2.document)
+
+
+def test_wave6_knn_epanechnikov_k_plus_1_bandwidth_and_optimal_legend(tmp_path: Path) -> None:
+    """Wave 6 P0: weighted kNN normalizes by (k+1)-th neighbor distance (no k=2 collapse) and labels optimal k in legend."""
+    df = _make_regression_df(80, seed=2026)
+    ds = make_dataset(df, tmp_path / "knn_w6")
+
+    res = run(
+        ml_regression_knn,
+        ds,
+        {
+            "target": "y",
+            "predictors": ["x1", "x2", "x3"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "optimized",
+            "maxNearestNeighbors": 6,
+            "modelValid": "validationManual",
+            "validationDataManual": 0.2,
+            "weights": "epanechnikov",
+            "distanceParameterManual": "2",
+            "errorVsKPlot": True,
+            "setSeed": True,
+            "seed": 42,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("error_vs_k").spec
+    line_ly = spec["layer"][0]
+    opt_ly = spec["layer"][1]
+    rows = spec["datasets"][line_ly["data"]["name"]]
+
+    val_by_k = {int(r["x"]): float(r["y"]) for r in rows if r["Series"] == "Validation set"}
+    tr_by_k = {int(r["x"]): float(r["y"]) for r in rows if r["Series"] == "Training set"}
+
+    # At k=1 training MSE is ~0; at k=2, (k+1)-th bandwidth gives neighbor 2 real weight so train MSE > 0.05
+    # and validation MSE at k=2 does not collapse onto k=1.
+    assert tr_by_k[1] < 1e-12
+    assert tr_by_k[2] > 0.05
+    assert abs(val_by_k[2] - val_by_k[1]) > 0.05
+
+    # Optimal-k marker emits a clean opaque legend entry under "Selected"
+    assert opt_ly["mark"]["opacity"] == 1.0
+    fill_enc = opt_ly["encoding"]["fill"]
+    assert fill_enc["legend"]["title"] == "Selected"
+    assert fill_enc["legend"]["symbolOpacity"] == 1.0
+    assert fill_enc["scale"]["range"] == ["#DC2626"]

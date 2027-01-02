@@ -161,29 +161,64 @@ def plot_andrews_curves(
     *,
     class_levels: list[str],
     target_name: str = "Class",
-    max_obs: int = 120,
+    max_obs: int = 60,
+    n_pts: int = 49,
+    seed: int = 42,
 ) -> alt.Chart:
-    """Andrews Fourier curve plot on standardized test observations."""
-    n, p = X.shape
-    idx = np.arange(n)
-    if n > max_obs:
-        step = max(1, n // max_obs)
-        idx = idx[::step][:max_obs]
+    """Andrews Fourier curve plot matching Classic JASP (`andrewsplot`) & NEO R NG across `[-pi, pi]`.
 
-    t_grid = np.linspace(-np.pi, np.pi, 65)
-    # Build Fourier basis matrix: shape (p, len(t_grid))
+    Uses the Classic JASP / `andrewsplot` cosine-first Fourier basis:
+      f(t) = x_1 + x_2 cos(t) + x_3 sin(t) + x_4 cos(2t) + x_5 sin(2t) + ...
+    Stratifies sampling across classes while keeping total rows <= 2,950 (< 3,000 Arrow sidecar threshold).
+    """
+    n, p = X.shape
+    n_pts_eff = max(16, int(n_pts))
+    max_obs_eff = min(max(1, int(max_obs)), max(1, 2950 // n_pts_eff))
+
+    if n <= max_obs_eff:
+        idx = np.arange(n, dtype=np.int64)
+    else:
+        rng = np.random.default_rng(int(seed))
+        y_arr = np.asarray(y_labels, dtype=object)
+        present = [c for c in class_levels if np.any(y_arr == c)]
+        if not present:
+            present = list(dict.fromkeys(y_labels))
+        counts = np.array([int(np.sum(y_arr == c)) for c in present], dtype=np.int64)
+        alloc = np.maximum(1, np.round(max_obs_eff * counts / max(1, int(np.sum(counts)))).astype(np.int64))
+        while int(np.sum(alloc)) > max_obs_eff:
+            big = int(np.argmax(alloc))
+            if alloc[big] <= 1:
+                break
+            alloc[big] -= 1
+        while int(np.sum(alloc)) < max_obs_eff:
+            room = counts - alloc
+            if int(np.max(room)) <= 0:
+                break
+            alloc[int(np.argmax(room))] += 1
+        picks: list[int] = []
+        for cls, k_pick in zip(present, alloc):
+            pool = np.flatnonzero(y_arr == cls)
+            k_eff = min(int(pool.size), int(k_pick))
+            if k_eff > 0:
+                chosen = rng.choice(pool, size=k_eff, replace=False)
+                picks.extend(int(i) for i in chosen)
+        idx = np.sort(np.asarray(picks, dtype=np.int64))
+
+    t_grid = np.linspace(-np.pi, np.pi, n_pts_eff)
+    # Classic JASP / R NG `andrewsplot` Fourier basis matrix: shape (p, n_pts_eff)
+    # f(t) = x_1 + x_2 cos(t) + x_3 sin(t) + x_4 cos(2t) + x_5 sin(2t) + ...
     basis = np.zeros((p, t_grid.size), dtype=np.float64)
     if p >= 1:
-        basis[0, :] = 1.0 / np.sqrt(2.0)
+        basis[0, :] = 1.0
     for j in range(1, p):
         freq = (j + 1) // 2
         if j % 2 == 1:
-            basis[j, :] = np.sin(freq * t_grid)
-        else:
             basis[j, :] = np.cos(freq * t_grid)
+        else:
+            basis[j, :] = np.sin(freq * t_grid)
 
     X_sub = np.nan_to_num(X[idx], nan=0.0)
-    curves = X_sub @ basis  # (m, 65)
+    curves = X_sub @ basis  # (m, n_pts_eff)
 
     rows: list[dict[str, Any]] = []
     for k_i, obs_i in enumerate(idx):
@@ -200,14 +235,25 @@ def plot_andrews_curves(
     df = pl.DataFrame(rows)
     return (
         alt.Chart(df)
-        .mark_line(opacity=0.45, strokeWidth=1.1, clip=True)
+        .mark_line(opacity=0.55, strokeWidth=1.25, clip=True)
         .encode(
             x=alt.X("t:Q", title="t", scale=alt.Scale(domain=[-float(np.pi), float(np.pi)])),
             y=alt.Y("f_t:Q", title="f(t)"),
-            color=alt.Color("Class:N", sort=class_levels, legend=alt.Legend(title=target_name)),
+            color=alt.Color(
+                "Class:N",
+                sort=class_levels,
+                scale=alt.Scale(domain=class_levels),
+                legend=alt.Legend(title=target_name, symbolOpacity=1.0),
+            ),
             detail=alt.Detail("ObsId:N"),
+            order=alt.Order("t:Q"),
+            tooltip=[
+                alt.Tooltip("Class:N", title=target_name),
+                alt.Tooltip("t:Q", format=".2f"),
+                alt.Tooltip("f_t:Q", title="f(t)", format=".3f"),
+            ],
         )
-        .properties(width=420, height=300)
+        .properties(width=480, height=320)
     )
 
 
@@ -588,10 +634,22 @@ def plot_line_curve(
             opt_df = pl.DataFrame({"opt_x": [float(optimal_x)], "opt_y": [float(optimal_y)], "label": [opt_lbl]})
             opt_pt = (
                 alt.Chart(opt_df)
-                .mark_point(filled=True, size=105, color="#DC2626", stroke="#FFFFFF", strokeWidth=1.5, clip=True)
+                .mark_point(filled=True, size=105, opacity=1.0, stroke="#FFFFFF", strokeWidth=1.5, clip=True)
                 .encode(
                     x=alt.X("opt_x:Q", title=x_title, scale=x_scale, **x_axis_kw),
                     y=alt.Y("opt_y:Q", title=y_title, scale=y_scale),
+                    fill=alt.Fill(
+                        "label:N",
+                        scale=alt.Scale(domain=[opt_lbl], range=["#DC2626"]),
+                        legend=alt.Legend(
+                            title="Selected",
+                            symbolOpacity=1.0,
+                            symbolStrokeColor="#FFFFFF",
+                            symbolStrokeWidth=1.5,
+                        )
+                        if show_legend
+                        else None,
+                    ),
                     tooltip=[
                         alt.Tooltip("label:N", title="Selected"),
                         alt.Tooltip("opt_x:Q", title=x_title, format=".4g"),

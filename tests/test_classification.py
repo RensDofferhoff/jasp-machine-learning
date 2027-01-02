@@ -1480,3 +1480,62 @@ def test_wave4_p1_ml_plot_parity_fixes() -> None:
     # Also verify standalone helper exports
     assert "layer" in plot_boosting_oob([1, 2, 3, 4, 5, 6], [0.4, 0.3, 0.2, 0.1, 0.05, 0.02], y_title="OOB").to_dict()
     assert plot_bar_importance(["a", "b"], [0.4, 0.2], x_title="Score").to_dict()["encoding"]["x"]["axis"]["tickCount"] == 6
+
+
+def test_wave6_andrews_curves_parity_and_dark_legibility() -> None:
+    """Wave 6 P0: Andrews curves match Classic/R NG cosine-first basis, stratified full-data count, and Dark legibility."""
+    rng = np.random.default_rng(20261231)
+    n_per = 30
+    lvls = ["Zebra", "Alpha", "Middle"]
+    centers = [(-2.6, -2.0, 1.8, -2.0), (0.0, 2.8, -2.2, 2.2), (2.8, -1.6, 2.0, 1.6)]
+    X = np.vstack([rng.normal(loc=c, scale=0.65, size=(n_per, 4)) for c in centers])
+    y = [lvls[0]] * n_per + [lvls[1]] * n_per + [lvls[2]] * n_per
+    df = pl.DataFrame(
+        {
+            "cls3": pl.Series("cls3", y, dtype=pl.Enum(lvls)),
+            "f1": X[:, 0].tolist(),
+            "f2": X[:, 1].tolist(),
+            "f3": X[:, 2].tolist(),
+            "f4": X[:, 3].tolist(),
+        }
+    )
+
+    res = jt.run(
+        ml_classification_boosting,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "shrinkage": 0.1,
+            "interactionDepth": 2,
+            "minObservationsInNode": 5,
+            "baggingFraction": 0.6,
+            "setSeed": True,
+            "seed": 42,
+            "andrewsCurve": True,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("andrews_curve").spec
+    rows = spec["datasets"][spec["data"]["name"]]
+    obs_ids = {r["ObsId"] for r in rows}
+    # Stratified 60 curves across full dataset (not 18 test-only curves), kept <= 2,950 inline rows
+    assert len(obs_ids) == 60
+    assert len(rows) <= 2950
+    assert spec["mark"]["opacity"] >= 0.5
+    assert spec["mark"]["strokeWidth"] >= 1.2
+    assert spec["encoding"]["color"]["legend"]["symbolOpacity"] == 1.0
+    assert spec["encoding"]["color"]["sort"] == lvls
+    assert spec["encoding"]["color"]["scale"]["domain"] == lvls
+
+    # Verify Classic / R NG cosine-first basis: f(t) = x1 + x2*cos(t) + x3*sin(t) + x4*cos(2t)
+    # At t = 0: Zebra strongly negative (~ -3.2), Alpha strongly positive (~ +2.2)
+    z_at_0 = [r["f_t"] for r in rows if r["Class"] == "Zebra" and abs(r["t"]) < 1e-6]
+    a_at_0 = [r["f_t"] for r in rows if r["Class"] == "Alpha" and abs(r["t"]) < 1e-6]
+    assert np.mean(z_at_0) < -2.0
+    assert np.mean(a_at_0) > 1.5

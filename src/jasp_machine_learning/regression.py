@@ -23,6 +23,7 @@ import jasp
 from jasp_stats import safe_mean, safe_std
 
 from ._common import (
+    JaspWeightedKnnRegressor,
     PreparedSupervisedData,
     RegressionBaseOptions,
     add_regression_common_outputs,
@@ -984,13 +985,12 @@ def _fit_knn_step(
     seed: int,
 ) -> dict[str, Any]:
     p_dist = max(1.0, float(distance_p))
-    kernel = JaspKnnKernel(kernel_name)
+    eff_kernel = kernel_name if kernel_name in _KNN_KERNEL_LABELS else "rectangular"
 
-    def _make_knn(k_val: int) -> KNeighborsRegressor:
-        return KNeighborsRegressor(
+    def _make_knn(k_val: int) -> JaspWeightedKnnRegressor:
+        return JaspWeightedKnnRegressor(
             n_neighbors=k_val,
-            weights=kernel,
-            metric="minkowski",
+            kernel=eff_kernel,
             p=p_dist,
         )
 
@@ -1025,7 +1025,7 @@ def _fit_knn_step(
             seed=seed,
         )
         min_fold_train = min(int(tr_i.size) for tr_i, _ in splits)
-        k_upper = max(1, min(int(max_nearest_neighbors), max(1, min_fold_train)))
+        k_upper = max(1, min(int(max_nearest_neighbors), max(1, min_fold_train - 1)))
         k_grid = list(range(1, k_upper + 1))
         for k_val in k_grid:
             jasp.check_cancelled()
@@ -1045,7 +1045,7 @@ def _fit_knn_step(
     return {
         "estimator": model,
         "best_k": int(best_k),
-        "kernel_name": kernel.kernel,
+        "kernel_name": eff_kernel,
         "distance_p": p_dist,
         "valid_mse": _safe_float(valid_mse),
         "test_pred": test_pred,
