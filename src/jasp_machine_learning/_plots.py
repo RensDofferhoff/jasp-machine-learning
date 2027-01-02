@@ -226,14 +226,21 @@ def plot_decision_boundary(
     show_legend: bool = True,
     row_ids: list[int] | None = None,
     grid_res: int = 36,
+    width: int = 420,
+    height: int = 340,
 ) -> alt.LayerChart:
     """2D decision boundary region map with optional observation scatter overlay."""
     x_min, x_max = float(np.min(X_all_2d[:, 0])), float(np.max(X_all_2d[:, 0]))
     y_min, y_max = float(np.min(X_all_2d[:, 1])), float(np.max(X_all_2d[:, 1]))
-    dx = max(1e-6, (x_max - x_min) * 0.08)
-    dy = max(1e-6, (y_max - y_min) * 0.08)
-    xs = np.linspace(x_min - dx, x_max + dx, grid_res)
-    ys = np.linspace(y_min - dy, y_max + dy, grid_res)
+    dx = max(1e-6, (x_max - x_min) * 0.05)
+    dy = max(1e-6, (y_max - y_min) * 0.05)
+    x_lo, x_hi = x_min - dx, x_max + dx
+    y_lo, y_hi = y_min - dy, y_max + dy
+
+    x_edges = np.linspace(x_lo, x_hi, grid_res + 1)
+    y_edges = np.linspace(y_lo, y_hi, grid_res + 1)
+    xs = 0.5 * (x_edges[:-1] + x_edges[1:])
+    ys = 0.5 * (y_edges[:-1] + y_edges[1:])
     xx, yy = np.meshgrid(xs, ys)
     grid = np.column_stack([xx.ravel(), yy.ravel()])
 
@@ -259,14 +266,14 @@ def plot_decision_boundary(
         clf = KNeighborsClassifier(n_neighbors=k_nn).fit(X_tr_s, y_train)
         pred_g = np.asarray(clf.predict(grid_s), dtype=np.int64).ravel()
 
-    half_x = (xs[1] - xs[0]) * 0.52 if xs.size > 1 else 0.1
-    half_y = (ys[1] - ys[0]) * 0.52 if ys.size > 1 else 0.1
+    x1_g, y1_g = np.meshgrid(x_edges[:-1], y_edges[:-1])
+    x2_g, y2_g = np.meshgrid(x_edges[1:], y_edges[1:])
     grid_df = pl.DataFrame(
         {
-            "x1": (grid[:, 0] - half_x).tolist(),
-            "x2": (grid[:, 0] + half_x).tolist(),
-            "y1": (grid[:, 1] - half_y).tolist(),
-            "y2": (grid[:, 1] + half_y).tolist(),
+            "x1": x1_g.ravel().tolist(),
+            "x2": x2_g.ravel().tolist(),
+            "y1": y1_g.ravel().tolist(),
+            "y2": y2_g.ravel().tolist(),
             "Class": [class_levels[int(c)] if 0 <= int(c) < len(class_levels) else str(c) for c in pred_g],
         }
     )
@@ -274,16 +281,17 @@ def plot_decision_boundary(
     color_enc = alt.Color(
         "Class:N",
         sort=class_levels,
-        legend=alt.Legend(title=target_name) if show_legend else None,
+        scale=alt.Scale(domain=class_levels),
+        legend=alt.Legend(title=target_name, symbolOpacity=1.0) if show_legend else None,
     )
 
     bg_layer = (
         alt.Chart(grid_df)
         .mark_rect(opacity=0.28, clip=True)
         .encode(
-            x=alt.X("x1:Q", title=x_title, scale=alt.Scale(domain=[x_min - dx, x_max + dx], nice=False)),
+            x=alt.X("x1:Q", title=x_title, scale=alt.Scale(domain=[x_lo, x_hi], nice=False)),
             x2=alt.X2("x2:Q"),
-            y=alt.Y("y1:Q", title=y_title, scale=alt.Scale(domain=[y_min - dy, y_max + dy], nice=False)),
+            y=alt.Y("y1:Q", title=y_title, scale=alt.Scale(domain=[y_lo, y_hi], nice=False)),
             y2=alt.Y2("y2:Q"),
             color=color_enc,
         )
@@ -299,12 +307,13 @@ def plot_decision_boundary(
         if row_ids is not None and len(row_ids) == X_all_2d.shape[0]:
             pt_dict["_row_id"] = row_ids
         pt_df = pl.DataFrame(pt_dict)
+        pt_size = 44 if min(width, height) >= 280 else 32
         pts_layer = (
             alt.Chart(pt_df)
-            .mark_circle(size=44, opacity=0.9, stroke="white", strokeWidth=0.6, clip=True)
+            .mark_circle(size=pt_size, opacity=0.9, stroke="white", strokeWidth=0.6, clip=True)
             .encode(
-                x=alt.X("x:Q", title=x_title, scale=alt.Scale(domain=[x_min - dx, x_max + dx], nice=False)),
-                y=alt.Y("y:Q", title=y_title, scale=alt.Scale(domain=[y_min - dy, y_max + dy], nice=False)),
+                x=alt.X("x:Q", title=x_title, scale=alt.Scale(domain=[x_lo, x_hi], nice=False)),
+                y=alt.Y("y:Q", title=y_title, scale=alt.Scale(domain=[y_lo, y_hi], nice=False)),
                 color=color_enc,
                 tooltip=[
                     alt.Tooltip("Class:N", title=target_name),
@@ -315,12 +324,81 @@ def plot_decision_boundary(
         )
         layers.append(pts_layer)
 
-    return (
-        alt.layer(*layers)
-        .resolve_scale(color="shared")
-        .resolve_legend(color="shared")
-        .properties(width=420, height=340)
-    )
+    chart = alt.layer(*layers)
+    if show_legend:
+        chart = chart.resolve_scale(color="shared").resolve_legend(color="shared")
+    return chart.properties(width=width, height=height)
+
+
+def plot_decision_boundary_matrix(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_all: np.ndarray,
+    y_all: np.ndarray,
+    *,
+    feature_names: list[str],
+    class_levels: list[str],
+    target_name: str,
+    fit_2d_fn: Callable[[np.ndarray, np.ndarray], Any] | None = None,
+    show_points: bool = True,
+    show_legend: bool = True,
+    row_ids: list[int] | None = None,
+    max_features: int = 4,
+    grid_res: int = 30,
+) -> alt.LayerChart | alt.VConcatChart:
+    """Lower-triangular pairwise Decision Boundary Matrix for 2..4 numeric features."""
+    l_use = min(int(X_all.shape[1]), len(feature_names), int(max_features))
+    if l_use <= 2:
+        return plot_decision_boundary(
+            X_train[:, [0, 1]],
+            y_train,
+            X_all[:, [0, 1]],
+            y_all,
+            class_levels=class_levels,
+            x_title=feature_names[0],
+            y_title=feature_names[1],
+            target_name=target_name,
+            fit_2d_fn=fit_2d_fn,
+            show_points=show_points,
+            show_legend=show_legend,
+            row_ids=row_ids,
+            grid_res=36,
+            width=420,
+            height=340,
+        )
+
+    cell_size = max(170, min(230, 580 // (l_use - 1)))
+    row_charts: list[alt.LayerChart | alt.HConcatChart] = []
+    for r in range(1, l_use):
+        col_charts: list[alt.LayerChart] = []
+        for c in range(r):
+            panel = plot_decision_boundary(
+                X_train[:, [c, r]],
+                y_train,
+                X_all[:, [c, r]],
+                y_all,
+                class_levels=class_levels,
+                x_title=feature_names[c],
+                y_title=feature_names[r],
+                target_name=target_name,
+                fit_2d_fn=fit_2d_fn,
+                show_points=show_points,
+                show_legend=show_legend,
+                row_ids=None,
+                grid_res=grid_res,
+                width=cell_size,
+                height=cell_size,
+            )
+            col_charts.append(panel)
+        if len(col_charts) == 1:
+            row_charts.append(col_charts[0])
+        else:
+            row_charts.append(alt.hconcat(*col_charts, spacing=12))
+
+    mat_chart = alt.vconcat(*row_charts, spacing=12)
+    if show_legend:
+        mat_chart = mat_chart.resolve_scale(color="shared").resolve_legend(color="shared")
+    return mat_chart
 
 
 def plot_line_curve(
@@ -873,7 +951,7 @@ def plot_cluster_densities(
             .mark_area(opacity=0.30, line=True, clip=True)
             .encode(
                 x=alt.X("x:Q", title="Value"),
-                y=alt.Y("Density:Q", title="Density"),
+                y=alt.Y("Density:Q", title="Density", stack=None),
                 color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
             )
             .properties(width=220, height=160)
@@ -892,7 +970,7 @@ def plot_cluster_densities(
             .mark_area(opacity=0.32, line=True, clip=True)
             .encode(
                 x=alt.X("x:Q", title=fname),
-                y=alt.Y("Density:Q", title="Density"),
+                y=alt.Y("Density:Q", title="Density", stack=None),
                 color=alt.Color("Cluster:N", sort=cluster_order, legend=alt.Legend(title="Cluster")),
             )
             .properties(width=380, height=240)

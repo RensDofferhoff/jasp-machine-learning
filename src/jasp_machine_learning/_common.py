@@ -1191,7 +1191,7 @@ def add_classification_common_outputs(
     from ._plots import (
         plot_andrews_curves,
         plot_data_split,
-        plot_decision_boundary,
+        plot_decision_boundary_matrix,
         plot_roc_curves,
     )
 
@@ -1340,30 +1340,17 @@ def add_classification_common_outputs(
             if not is_cat
         ]
         if len(num_indices) >= 2:
-            # Take first two numeric features (or up to 2 for clear 2D boundary)
-            col_i, col_j = num_indices[0], num_indices[1]
-            fname_x = prep.predictor_names[col_i]
-            fname_y = prep.predictor_names[col_j]
-            x_tr_2d = np.column_stack(
-                [
-                    jasp.series_to_numeric(prep.raw_train_val_df.get_column(fname_x)).to_numpy(),
-                    jasp.series_to_numeric(prep.raw_train_val_df.get_column(fname_y)).to_numpy(),
-                ]
-            )
-            x_all_2d = np.column_stack(
-                [
-                    jasp.series_to_numeric(prep.raw_df_all.get_column(fname_x)).to_numpy(),
-                    jasp.series_to_numeric(prep.raw_df_all.get_column(fname_y)).to_numpy(),
-                ]
-            )
-            chart = plot_decision_boundary(
-                x_tr_2d,
+            use_indices = num_indices[:4]
+            col_groups = prep.feature_schema["feature_col_groups"]
+            enc_cols = [col_groups[i][0] for i in use_indices]
+            feat_names = [prep.predictor_names[i] for i in use_indices]
+            chart = plot_decision_boundary_matrix(
+                prep.X_train_val[:, enc_cols],
                 prep.y_train_val,
-                x_all_2d,
+                prep.X_all[:, enc_cols],
                 prep.y_all,
+                feature_names=feat_names,
                 class_levels=prep.class_levels,
-                x_title=fname_x,
-                y_title=fname_y,
                 target_name=prep.target_name,
                 fit_2d_fn=decision_fit_fn,
                 show_points=opts.points_shown,
@@ -1371,6 +1358,13 @@ def add_classification_common_outputs(
                 row_ids=prep.complete_base_row_ids.tolist(),
             )
             report.plot("decision_boundary", "Decision Boundary Matrix", chart)
+        else:
+            report.callout(
+                "decision_boundary_info",
+                "Cannot create decision boundary matrix: at least two numeric features are required.",
+                level="info",
+                title="Decision Boundary Matrix",
+            )
 
     all_hard_str = np.array([prep.class_levels[int(i)] for i in all_pred_idx], dtype=object)
     emit_supervised_exports(

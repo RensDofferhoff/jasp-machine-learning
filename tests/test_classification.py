@@ -1123,6 +1123,174 @@ def test_ml_prediction_missing_swapped_and_incomplete_slots(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
+# 6b. Plot Quality Regressions (Decision Boundary Matrix & LDA Diagonal KDE)
+# ---------------------------------------------------------------------------
+
+
+def _make_four_feature_multiclass_df(seed: int = 2026) -> pl.DataFrame:
+    rng = np.random.default_rng(seed)
+    n_per = 30
+    levels = ["Zebra", "Alpha", "Middle"]
+    centers = [
+        (-2.6, -2.0, 1.8, -2.0),
+        (0.0, 2.8, -2.2, 2.2),
+        (2.8, -1.6, 2.0, 1.6),
+    ]
+    X = np.vstack([rng.normal(loc=c, scale=0.65, size=(n_per, 4)) for c in centers])
+    y = [levels[0]] * n_per + [levels[1]] * n_per + [levels[2]] * n_per
+    perm = rng.permutation(3 * n_per)
+    X = X[perm]
+    y = [y[int(i)] for i in perm]
+    return pl.DataFrame(
+        {
+            "cls3": pl.Series("cls3", y, dtype=pl.Enum(levels)),
+            "f1": X[:, 0].tolist(),
+            "f2": X[:, 1].tolist(),
+            "f3": X[:, 2].tolist(),
+            "f4": X[:, 3].tolist(),
+        }
+    )
+
+
+def test_boosting_decision_boundary_matrix_six_panels_standardized() -> None:
+    df = _make_four_feature_multiclass_df()
+    res = jt.run(
+        ml_classification_boosting,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "shrinkage": 0.1,
+            "interactionDepth": 2,
+            "minObservationsInNode": 5,
+            "baggingFraction": 0.6,
+            "setSeed": True,
+            "seed": 42,
+            "decisionBoundary": True,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("decision_boundary").spec
+    assert "vconcat" in spec
+    rows = spec["vconcat"]
+    assert len(rows) == 3
+
+    # Lower-triangular rows contain 1, 2, and 3 pairwise panels (total 6)
+    panels: list[dict[str, Any]] = []
+    expected_counts = [1, 2, 3]
+    for row_spec, exp_n in zip(rows, expected_counts):
+        if "hconcat" in row_spec:
+            assert len(row_spec["hconcat"]) == exp_n
+            panels.extend(row_spec["hconcat"])
+        else:
+            assert exp_n == 1
+            panels.append(row_spec)
+    assert len(panels) == 6
+
+    expected_pairs = [
+        ("f1", "f2"),
+        ("f1", "f3"),
+        ("f2", "f3"),
+        ("f1", "f4"),
+        ("f2", "f4"),
+        ("f3", "f4"),
+    ]
+    actual_pairs = []
+    for panel in panels:
+        assert "layer" in panel and len(panel["layer"]) == 2
+        bg_layer, pt_layer = panel["layer"]
+        assert bg_layer["mark"]["type"] == "rect"
+        assert pt_layer["mark"]["type"] == "circle"
+        x_enc = bg_layer["encoding"]["x"]
+        y_enc = bg_layer["encoding"]["y"]
+        actual_pairs.append((x_enc["title"], y_enc["title"]))
+        # Standardized features must live near [-2, 2], NOT unscaled [-4, 4]
+        x_dom = x_enc["scale"]["domain"]
+        y_dom = y_enc["scale"]["domain"]
+        assert x_dom[0] >= -3.0 and x_dom[1] <= 3.0
+        assert y_dom[0] >= -3.0 and y_dom[1] <= 3.0
+        assert bg_layer["encoding"]["color"]["scale"]["domain"] == ["Zebra", "Alpha", "Middle"]
+    assert actual_pairs == expected_pairs
+
+    # Two-feature boundary remains a clean single layered panel
+    res_2d = jt.run(
+        ml_classification_boosting,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2"],
+            "scaleVariables": True,
+            "modelOptimization": "manual",
+            "noOfTrees": 15,
+            "setSeed": True,
+            "seed": 42,
+            "decisionBoundary": True,
+        },
+    )
+    assert_valid_document(res_2d.document)
+    spec_2d = res_2d.plot("decision_boundary").spec
+    assert "layer" in spec_2d and "vconcat" not in spec_2d
+
+
+def test_lda_matrix_diagonal_densities_unstacked_sorted_per_class() -> None:
+    df = _make_four_feature_multiclass_df()
+    res = jt.run(
+        ml_classification_lda,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "estimationMethod": "moment",
+            "setSeed": True,
+            "seed": 42,
+            "matrixPlot": True,
+            "plotDensities": True,
+            "plotStatistics": True,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("lda_matrix").spec
+    assert "vconcat" in spec and len(spec["vconcat"]) == 2
+    datasets = spec.get("datasets", {})
+
+    for diag_idx in (0, 1):
+        panel = spec["vconcat"][diag_idx]["hconcat"][diag_idx]
+        assert "layer" in panel and len(panel["layer"]) == 2
+        area_layer, line_layer = panel["layer"]
+        assert area_layer["mark"]["type"] == "area"
+        assert line_layer["mark"]["type"] == "line"
+        # Critical: area mark must disable stacking (stack=None -> JSON null)
+        # and must not carry a shared cross-class `order` channel.
+        assert "stack" in area_layer["encoding"]["y"]
+        assert area_layer["encoding"]["y"]["stack"] is None
+        assert "order" not in area_layer["encoding"]
+        assert "order" not in line_layer["encoding"]
+        assert area_layer["encoding"]["color"]["scale"]["domain"] == ["Zebra", "Alpha", "Middle"]
+
+        data_ref = panel["data"]["name"]
+        rows = datasets[data_ref]
+        by_class: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            by_class.setdefault(row["Class"], []).append(row)
+        assert set(by_class.keys()) == {"Zebra", "Alpha", "Middle"}
+        for cls_name, cls_rows in by_class.items():
+            xs = [r["x"] for r in cls_rows]
+            ds = [r["d"] for r in cls_rows]
+            assert len(xs) >= 50
+            assert all(xs[k] < xs[k + 1] for k in range(len(xs) - 1)), f"{cls_name} x not strictly sorted"
+            assert all(np.isfinite(d) and d >= 0.0 for d in ds)
+            assert max(ds) > 0.1
+
+
+# ---------------------------------------------------------------------------
 # 7. QML Options Coverage Check (0 warnings across all 10 analyses)
 # ---------------------------------------------------------------------------
 

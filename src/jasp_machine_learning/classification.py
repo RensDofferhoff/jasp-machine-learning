@@ -1824,6 +1824,12 @@ def _plot_lda_matrix(
     labels = [class_levels[int(i)] for i in y_train]
     lbl_arr = np.array(labels, dtype=object)
     ld_names = [f"LD{i + 1}" for i in range(n_ld)]
+    color_enc = alt.Color(
+        "Class:N",
+        sort=class_levels,
+        scale=alt.Scale(domain=class_levels),
+        legend=alt.Legend(title=target_name, symbolOpacity=1.0),
+    )
 
     def _kde_panel(
         col_idx: int,
@@ -1831,11 +1837,11 @@ def _plot_lda_matrix(
         y_title: str | None,
         width: int,
         height: int,
-    ) -> alt.Chart:
+    ) -> alt.LayerChart | alt.Chart:
         col = ld_scores[:, col_idx]
         lo, hi = float(np.min(col)), float(np.max(col))
         span = max(1e-6, hi - lo)
-        grid = np.linspace(lo - 0.15 * span, hi + 0.15 * span, 64)
+        grid = np.linspace(lo - 0.15 * span, hi + 0.15 * span, 80)
         rows: list[dict[str, Any]] = []
         for cname in class_levels:
             vals = col[lbl_arr == cname]
@@ -1844,10 +1850,8 @@ def _plot_lda_matrix(
                 try:
                     xk, yk, _ = fft_gaussian_kde(vals, n_grid=128)
                     dens = np.interp(grid, xk, yk, left=0.0, right=0.0)
-                    for o_i, (xv, dv) in enumerate(zip(grid, dens)):
-                        rows.append(
-                            {"x": float(xv), "d": float(dv), "Class": cname, "Order": o_i}
-                        )
+                    for xv, dv in zip(grid, dens):
+                        rows.append({"x": float(xv), "d": float(dv), "Class": cname})
                 except Exception:
                     pass
         if not rows:
@@ -1857,15 +1861,34 @@ def _plot_lda_matrix(
                 .encode(x=alt.X("x:Q", axis=None), y=alt.Y("y:Q", axis=None), text=alt.Text("lbl:N"))
                 .properties(width=width, height=height)
             )
-        return (
-            alt.Chart(pl.DataFrame(rows))
-            .mark_area(opacity=0.25, line=True, clip=True)
+        kde_df = pl.DataFrame(rows)
+        area_layer = (
+            alt.Chart()
+            .mark_area(opacity=0.30, clip=True)
+            .encode(
+                x=alt.X("x:Q", title=x_title, scale=alt.Scale(zero=False)),
+                y=alt.Y("d:Q", title=y_title, stack=None),
+                color=color_enc,
+            )
+        )
+        line_layer = (
+            alt.Chart()
+            .mark_line(strokeWidth=1.6, clip=True)
             .encode(
                 x=alt.X("x:Q", title=x_title, scale=alt.Scale(zero=False)),
                 y=alt.Y("d:Q", title=y_title),
-                color=alt.Color("Class:N", sort=class_levels, legend=alt.Legend(title=target_name)),
-                order=alt.Order("Order:Q"),
+                color=color_enc,
+                tooltip=[
+                    alt.Tooltip("Class:N", title=target_name),
+                    alt.Tooltip("x:Q", title=ld_names[col_idx], format=".3f"),
+                    alt.Tooltip("d:Q", title="Density", format=".3f"),
+                ],
             )
+        )
+        return (
+            alt.layer(area_layer, line_layer, data=kde_df)
+            .resolve_scale(color="shared")
+            .resolve_legend(color="shared")
             .properties(width=width, height=height)
         )
 
@@ -1879,7 +1902,7 @@ def _plot_lda_matrix(
             .encode(
                 x=alt.X("LD1:Q", title="LD1", scale=alt.Scale(zero=False)),
                 y=alt.Y("Class:N", sort=class_levels, title=target_name),
-                color=alt.Color("Class:N", sort=class_levels, legend=alt.Legend(title=target_name)),
+                color=color_enc,
             )
             .properties(width=420, height=240)
         )
@@ -1887,13 +1910,11 @@ def _plot_lda_matrix(
     size = 180 if n_ld <= 3 else 140
     row_charts: list[alt.HConcatChart] = []
     for i in range(n_ld):
-        panels: list[alt.Chart] = []
+        panels: list[alt.Chart | alt.LayerChart] = []
         for j in range(n_ld):
-            x_t = ld_names[j] if i == n_ld - 1 else None
-            y_t = ld_names[i] if j == 0 else None
             if i == j:
                 if show_densities:
-                    panels.append(_kde_panel(i, x_t, y_t, width=size, height=size))
+                    panels.append(_kde_panel(i, ld_names[i], "Density", width=size, height=size))
                 else:
                     panels.append(
                         alt.Chart(pl.DataFrame({"x": [0.0], "y": [0.0], "lbl": [ld_names[i]]}))
@@ -1918,13 +1939,14 @@ def _plot_lda_matrix(
                         alt.Chart(df_ij)
                         .mark_circle(size=35, opacity=0.75, clip=True)
                         .encode(
-                            x=alt.X("x:Q", title=x_t, scale=alt.Scale(zero=False)),
-                            y=alt.Y("y:Q", title=y_t, scale=alt.Scale(zero=False)),
-                            color=alt.Color(
-                                "Class:N",
-                                sort=class_levels,
-                                legend=alt.Legend(title=target_name),
-                            ),
+                            x=alt.X("x:Q", title=ld_names[j], scale=alt.Scale(zero=False)),
+                            y=alt.Y("y:Q", title=ld_names[i], scale=alt.Scale(zero=False)),
+                            color=color_enc,
+                            tooltip=[
+                                alt.Tooltip("Class:N", title=target_name),
+                                alt.Tooltip("x:Q", title=ld_names[j], format=".3f"),
+                                alt.Tooltip("y:Q", title=ld_names[i], format=".3f"),
+                            ],
                         )
                         .properties(width=size, height=size)
                     )
@@ -1935,10 +1957,10 @@ def _plot_lda_matrix(
                         .encode(x=alt.X("x:Q", axis=None), y=alt.Y("y:Q", axis=None))
                         .properties(width=size, height=size)
                     )
-        row_charts.append(alt.hconcat(*panels))
+        row_charts.append(alt.hconcat(*panels, spacing=12))
 
     return (
-        alt.vconcat(*row_charts)
+        alt.vconcat(*row_charts, spacing=12)
         .resolve_scale(color="shared")
         .resolve_legend(color="shared")
     )
