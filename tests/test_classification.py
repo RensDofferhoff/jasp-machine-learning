@@ -1591,3 +1591,134 @@ def test_wave6_andrews_curves_parity_and_dark_legibility() -> None:
     a_at_0 = [r["f_t"] for r in rows if r["Class"] == "Alpha" and abs(r["t"]) < 1e-6]
     assert np.mean(z_at_0) < -2.0
     assert np.mean(a_at_0) > 1.5
+
+
+def test_wave9_rf_oob_accuracy_masks_inbag_rows_and_zero_oob_edge_case() -> None:
+    """Wave 9 P0: RF OOB classification accuracy masks never-OOB NaN rows and handles 0-OOB cleanly."""
+    from types import SimpleNamespace
+    from jasp_machine_learning.classification import _rf_oob_accuracy
+
+    # 1. Edge cases: 0 rows OOB (all NaN or all-zero rows as in sklearn >= 1.5) must return NaN
+    y_ten = np.array([0, 1, 2, 0, 1, 2, 0, 1, 2, 0])
+    fake_zero_nan = SimpleNamespace(
+        classes_=np.array([0, 1, 2]),
+        oob_decision_function_=np.full((10, 3), np.nan),
+        oob_score_=0.3,
+    )
+    fake_zero_zeros = SimpleNamespace(
+        classes_=np.array([0, 1, 2]),
+        oob_decision_function_=np.zeros((10, 3), dtype=np.float64),
+        oob_score_=0.3,
+    )
+    assert np.isnan(_rf_oob_accuracy(fake_zero_nan, y_ten))
+    assert np.isnan(_rf_oob_accuracy(fake_zero_zeros, y_ten))
+
+    # 2. Partial OOB (e.g. tree 1): 4 OOB rows all right (1.0), 6 in-bag NaN/zero rows must be excluded
+    oob_mat = np.zeros((10, 3), dtype=np.float64)
+    oob_mat[0] = [1.0, 0.0, 0.0]
+    oob_mat[1] = [0.0, 1.0, 0.0]
+    oob_mat[2] = [0.0, 0.0, 1.0]
+    oob_mat[3] = [0.0, 1.0, 0.0]
+    oob_mat[4] = [np.nan, np.nan, np.nan]
+    fake_partial = SimpleNamespace(
+        classes_=np.array([0, 1, 2]),
+        oob_decision_function_=oob_mat,
+        oob_score_=0.4,
+    )
+    y_true = np.array([0, 1, 2, 1, 1, 2, 1, 2, 1, 2])
+    assert _rf_oob_accuracy(fake_partial, y_true) == pytest.approx(1.0)
+
+    # 3. End-to-end 3-class RF manual 20 trees: tree-1 OOB accuracy must not plunge to ~0.68
+    rng = np.random.default_rng(20261231)
+    n_per = 30
+    lvls = ["Zebra", "Alpha", "Middle"]
+    centers = [(-2.6, -2.0, 1.8, -2.0), (0.0, 2.8, -2.2, 2.2), (2.8, -1.6, 2.0, 1.6)]
+    X = np.vstack([rng.normal(loc=c, scale=0.65, size=(n_per, 4)) for c in centers])
+    y = [lvls[0]] * n_per + [lvls[1]] * n_per + [lvls[2]] * n_per
+    df = pl.DataFrame(
+        {
+            "cls3": pl.Series("cls3", y, dtype=pl.Enum(lvls)),
+            "f1": X[:, 0].tolist(),
+            "f2": X[:, 1].tolist(),
+            "f3": X[:, 2].tolist(),
+            "f4": X[:, 3].tolist(),
+        }
+    )
+    res = jt.run(
+        ml_classification_random_forest,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3", "f4"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "noOfTrees": 20,
+            "baggingFraction": 0.6,
+            "noOfPredictors": "auto",
+            "setSeed": True,
+            "seed": 42,
+            "treesVsModelErrorPlot": True,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("oob_accuracy").spec
+    ds_name = spec["data"]["name"] if "data" in spec else spec["layer"][0]["data"]["name"]
+    rows = spec["datasets"][ds_name]
+    tree1 = [r["y"] for r in rows if r["x"] == 1.0]
+    assert len(tree1) == 1
+    assert tree1[0] >= 0.90, f"Expected masked tree-1 OOB accuracy >= 0.90, got {tree1[0]}"
+
+
+def test_wave9_neural_network_plot_renders_bias_nodes_and_edges() -> None:
+    """Wave 9 P1: Network Structure Plot renders labeled Bias nodes and weighted bias edges."""
+    rng = np.random.default_rng(7)
+    n_per = 25
+    lvls = ["Zebra", "Alpha", "Middle"]
+    centers = [(-2.5, -2.0, 1.5), (0.0, 2.5, -2.0), (2.5, -1.5, 2.0)]
+    X = np.vstack([rng.normal(loc=c, scale=0.6, size=(n_per, 3)) for c in centers])
+    y = [lvls[0]] * n_per + [lvls[1]] * n_per + [lvls[2]] * n_per
+    df = pl.DataFrame(
+        {
+            "cls3": pl.Series("cls3", y, dtype=pl.Enum(lvls)),
+            "f1": X[:, 0].tolist(),
+            "f2": X[:, 1].tolist(),
+            "f3": X[:, 2].tolist(),
+        }
+    )
+    res = jt.run(
+        ml_classification_neural_network,
+        df,
+        {
+            "target": "cls3",
+            "predictors": ["f1", "f2", "f3"],
+            "scaleVariables": True,
+            "holdoutData": "holdoutManual",
+            "testDataManual": 0.2,
+            "modelOptimization": "manual",
+            "layers": [{"nodes": 3}],
+            "actfct": "sigmoid",
+            "setSeed": True,
+            "seed": 42,
+            "networkGraph": True,
+        },
+    )
+    assert_valid_document(res.document)
+    spec = res.plot("network_graph").spec
+    all_rows = [row for ds in spec.get("datasets", {}).values() for row in ds]
+    bias_positions = {
+        (r["x"], r["y"])
+        for r in all_rows
+        if r.get("Layer") == "Bias" and r.get("label") == "Bias"
+    }
+    bias_edges = [r for r in all_rows if r.get("From") == "Bias"]
+    assert len(bias_positions) == 2  # Input->Hidden and Hidden->Output bias nodes
+    assert len(bias_edges) == 6  # 3 hidden + 3 output bias edges
+    # Layer legend must include Bias
+    fill_domains = [
+        ly.get("encoding", {}).get("fill", {}).get("scale", {}).get("domain")
+        for ly in spec.get("layer", [])
+        if "fill" in ly.get("encoding", {})
+    ]
+    assert any(d and "Bias" in d for d in fill_domains)

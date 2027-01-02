@@ -3197,7 +3197,12 @@ def ml_classification_neural_network(
         report.plot(
             "network_graph",
             "Network Structure Plot",
-            plot_neural_network(clf.coefs_, prep.predictor_names, output_names),
+            plot_neural_network(
+                clf.coefs_,
+                prep.predictor_names,
+                output_names,
+                intercepts=clf.intercepts_,
+            ),
         )
 
     return report
@@ -3217,6 +3222,30 @@ class RandomForestClassificationOptions(ClassificationBaseOptions):
     trees_vs_model_error_plot: jasp.QmlBool = False
     accuracy_decrease_plot: jasp.QmlBool = False
     purity_increase_plot: jasp.QmlBool = False
+
+
+def _rf_oob_accuracy(model: RandomForestClassifier, y_train: np.ndarray) -> float:
+    """Compute OOB classification accuracy strictly over rows that were OOB in >= 1 tree.
+
+    Sklearn's built-in `oob_score_` runs `np.argmax` over `oob_decision_function_`
+    without masking never-OOB rows (which sklearn fills with `NaN` or all-zero
+    `[0, ..., 0]` rows whose row-sum is `0`), scoring them as class 0 and
+    corrupting early-tree OOB accuracy (matching `regression._rf_oob_mse`'s mask).
+    """
+    oob_df = getattr(model, "oob_decision_function_", None)
+    if oob_df is None:
+        return float(getattr(model, "oob_score_", np.nan))
+    arr = np.asarray(oob_df, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    if arr.shape[0] != y_train.shape[0] or arr.shape[1] == 0:
+        return float("nan")
+    valid = np.all(np.isfinite(arr), axis=1) & (np.sum(arr, axis=1) > 0.0)
+    if not np.any(valid):
+        return float("nan")
+    classes = np.asarray(model.classes_)
+    pred_idx = np.argmax(arr[valid], axis=1)
+    return float(np.mean(classes[pred_idx] == y_train[valid]))
 
 
 @jasp.step(cache="auto")
@@ -3258,7 +3287,7 @@ def _step_fit_rf_clf(
             steps = np.arange(1, t_cap + 1, dtype=np.int64)
         else:
             steps = np.unique(np.round(np.linspace(1, t_cap, 25)).astype(np.int64))
-        oob_curve = np.zeros(steps.size, dtype=np.float64)
+        oob_curve = np.full(steps.size, np.nan, dtype=np.float64)
         val_curve = np.zeros(steps.size, dtype=np.float64) if X_v.shape[0] > 0 else None
 
         with warnings.catch_warnings():
@@ -3276,7 +3305,7 @@ def _step_fit_rf_clf(
                 jasp.check_cancelled()
                 rf.set_params(n_estimators=int(n_t))
                 rf.fit(X_f, y_f)
-                oob_curve[idx] = float(getattr(rf, "oob_score_", np.nan))
+                oob_curve[idx] = _rf_oob_accuracy(rf, y_f)
                 if val_curve is not None:
                     val_curve[idx] = float(np.mean(rf.predict(X_v) == y_v))
         rf.set_params(warm_start=False)
@@ -3292,7 +3321,7 @@ def _step_fit_rf_clf(
         clf, tree_steps, oob_curve, val_curve = _fit_sweep(
             fit_X, fit_y, np.zeros((0, p_enc)), np.array([], dtype=np.int64), best_trees
         )
-        oob_acc = float(getattr(clf, "oob_score_", np.nan))
+        oob_acc = _rf_oob_accuracy(clf, fit_y)
     else:
         fit_X, fit_y = (X_train, y_train) if X_val.shape[0] > 0 else (X_train_val, y_train_val)
         max_t = max(2, int(max_trees))
@@ -3315,7 +3344,7 @@ def _step_fit_rf_clf(
                     oob_score=True,
                     random_state=seed,
                 ).fit(fit_X, fit_y)
-        oob_acc = float(getattr(clf, "oob_score_", np.nan))
+        oob_acc = _rf_oob_accuracy(clf, fit_y)
         val_acc = (
             float(np.mean(clf.predict(X_val) == y_val))
             if X_val.shape[0] > 0

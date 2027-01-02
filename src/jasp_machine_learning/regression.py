@@ -1996,7 +1996,12 @@ def ml_regression_neural_network(data: jasp.Dataset, opts: NeuralNetworkRegressi
         report.plot("activation_function", f"{fit['act_label']} Activation Function", chart)
 
     if opts.network_graph:
-        chart = plot_neural_network(fit["estimator"].coefs_, encoded_names, [prep.target_name])
+        chart = plot_neural_network(
+            fit["estimator"].coefs_,
+            encoded_names,
+            [prep.target_name],
+            intercepts=fit["estimator"].intercepts_,
+        )
         report.plot("network_graph", "Network Structure Plot", chart)
 
     return report

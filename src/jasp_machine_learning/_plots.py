@@ -962,14 +962,17 @@ def plot_neural_network(
     input_names: list[str],
     output_names: list[str],
     *,
+    intercepts: list[np.ndarray] | None = None,
     max_nodes_per_layer: int = 12,
 ) -> alt.LayerChart:
-    """Clean layered node-link diagram of MLP weights with clipped edges and collision-free labels."""
+    """Clean layered node-link diagram of MLP weights and biases with clipped edges and collision-free labels."""
     layer_sizes = [coefs[0].shape[0]] + [w.shape[1] for w in coefs]
     n_layers = len(layer_sizes)
+    has_bias = intercepts is not None and len(intercepts) == len(coefs)
 
     node_rows: list[dict[str, Any]] = []
     pos_map: dict[tuple[int, int], tuple[float, float]] = {}
+    lbl_map: dict[tuple[int, int], str] = {}
 
     for l_idx, sz in enumerate(layer_sizes):
         shown = min(sz, max_nodes_per_layer)
@@ -990,40 +993,86 @@ def plot_neural_network(
                 lbl = output_names[n_i]
             else:
                 lbl = f"H{l_idx}.{n_i + 1}"
+            lbl_map[(l_idx, n_i)] = lbl
             node_rows.append({"x": x_v, "y": y_v, "label": lbl, "Layer": l_kind})
 
-    width = max(500, 170 * max(2, n_layers - 1))
-    height = max(340, min(560, 48 * max(layer_sizes)))
+    bias_y = 1.24
+    if has_bias:
+        for l_idx in range(n_layers - 1):
+            bx = float(l_idx) + 0.5
+            node_rows.append({"x": bx, "y": bias_y, "label": "Bias", "Layer": "Bias"})
+
+    width = max(520, 175 * max(2, n_layers - 1))
+    height = max(360 if has_bias else 340, min(580, 48 * max(layer_sizes) + (40 if has_bias else 0)))
     x_dom = [-0.65, float(n_layers - 1) + 0.65]
-    y_dom = [-1.25, 1.25]
+    y_dom = [-1.25, 1.50] if has_bias else [-1.25, 1.25]
     x_span = x_dom[1] - x_dom[0]
     y_span = y_dom[1] - y_dom[0]
+
+    def _clip_edge(
+        x1: float, y1: float, x2: float, y2: float, r_start_px: float, r_end_px: float
+    ) -> tuple[float, float, float, float]:
+        dx_px = (x2 - x1) / x_span * float(width)
+        dy_px = (y2 - y1) / y_span * float(height)
+        len_px = math.hypot(dx_px, dy_px)
+        if len_px > (r_start_px + r_end_px + 2.0):
+            f0 = r_start_px / len_px
+            f1 = 1.0 - (r_end_px / len_px)
+            return (
+                x1 + f0 * (x2 - x1),
+                y1 + f0 * (y2 - y1),
+                x1 + f1 * (x2 - x1),
+                y1 + f1 * (y2 - y1),
+            )
+        return x1, y1, x2, y2
 
     edge_rows: list[dict[str, Any]] = []
     for l_idx, W in enumerate(coefs):
         s_in = min(W.shape[0], max_nodes_per_layer)
         s_out = min(W.shape[1], max_nodes_per_layer)
+        b_vec = (
+            np.asarray(intercepts[l_idx], dtype=np.float64).ravel()
+            if has_bias and intercepts is not None
+            else None
+        )
         max_abs = float(np.max(np.abs(W[:s_in, :s_out]))) if W.size else 1.0
+        if b_vec is not None and b_vec.size >= s_out and s_out > 0:
+            max_abs = max(max_abs, float(np.max(np.abs(b_vec[:s_out]))))
         max_abs = max(max_abs, 1e-6)
         r_start_px = 10.5 if l_idx == 0 else 15.0
         r_end_px = 10.5 if (l_idx + 1) == (n_layers - 1) else 15.0
         for i in range(s_in):
             x1, y1 = pos_map[(l_idx, i)]
+            from_lbl = lbl_map[(l_idx, i)]
             for j in range(s_out):
                 x2, y2 = pos_map[(l_idx + 1, j)]
-                dx_px = (x2 - x1) / x_span * float(width)
-                dy_px = (y2 - y1) / y_span * float(height)
-                len_px = math.hypot(dx_px, dy_px)
-                if len_px > (r_start_px + r_end_px + 2.0):
-                    f0 = r_start_px / len_px
-                    f1 = 1.0 - (r_end_px / len_px)
-                    ex1, ey1 = x1 + f0 * (x2 - x1), y1 + f0 * (y2 - y1)
-                    ex2, ey2 = x1 + f1 * (x2 - x1), y1 + f1 * (y2 - y1)
-                else:
-                    ex1, ey1, ex2, ey2 = x1, y1, x2, y2
+                ex1, ey1, ex2, ey2 = _clip_edge(x1, y1, x2, y2, r_start_px, r_end_px)
                 w = float(W[i, j])
                 edge_rows.append(
                     {
+                        "From": from_lbl,
+                        "To": lbl_map[(l_idx + 1, j)],
+                        "x": ex1,
+                        "y": ey1,
+                        "x2": ex2,
+                        "y2": ey2,
+                        "Weight": w,
+                        "AbsWeight": abs(w) / max_abs,
+                        "Sign": "Positive" if w >= 0 else "Negative",
+                    }
+                )
+        if b_vec is not None:
+            bx = float(l_idx) + 0.5
+            for j in range(min(s_out, b_vec.size)):
+                w = float(b_vec[j])
+                if not math.isfinite(w):
+                    continue
+                x2, y2 = pos_map[(l_idx + 1, j)]
+                ex1, ey1, ex2, ey2 = _clip_edge(bx, bias_y, x2, y2, 10.5, r_end_px)
+                edge_rows.append(
+                    {
+                        "From": "Bias",
+                        "To": lbl_map[(l_idx + 1, j)],
                         "x": ex1,
                         "y": ey1,
                         "x2": ex2,
@@ -1039,12 +1088,31 @@ def plot_neural_network(
         pl.DataFrame(edge_rows)
         if edge_rows
         else pl.DataFrame(
-            {"x": [0.0], "y": [0.0], "x2": [1.0], "y2": [0.0], "Weight": [0.0], "AbsWeight": [0.1], "Sign": ["Positive"]}
+            {
+                "From": ["Input"],
+                "To": ["Output"],
+                "x": [0.0],
+                "y": [0.0],
+                "x2": [1.0],
+                "y2": [0.0],
+                "Weight": [0.0],
+                "AbsWeight": [0.1],
+                "Sign": ["Positive"],
+            }
         )
     )
 
     x_sc = alt.Scale(domain=x_dom, nice=False)
     y_sc = alt.Scale(domain=y_dom, nice=False)
+
+    layer_domain = ["Input", "Hidden", "Output", "Bias"] if has_bias else ["Input", "Hidden", "Output"]
+    layer_range = ["#E69F00", "#0284C7", "#009E73", "#D97706"] if has_bias else ["#E69F00", "#0284C7", "#009E73"]
+    fill_enc = alt.Fill(
+        "Layer:N",
+        sort=layer_domain,
+        scale=alt.Scale(domain=layer_domain, range=layer_range),
+        legend=alt.Legend(title="Layer"),
+    )
 
     edge_layer = (
         alt.Chart(edge_df)
@@ -1061,7 +1129,12 @@ def plot_neural_network(
                 scale=alt.Scale(domain=["Positive", "Negative"], range=["#0072B2", "#D55E00"]),
                 legend=alt.Legend(title="Weight Sign"),
             ),
-            tooltip=[alt.Tooltip("Weight:Q", format=".4f")],
+            tooltip=[
+                alt.Tooltip("From:N", title="From"),
+                alt.Tooltip("To:N", title="To"),
+                alt.Tooltip("Weight:Q", format=".4f"),
+                alt.Tooltip("Sign:N", title="Sign"),
+            ],
         )
     )
 
@@ -1069,6 +1142,7 @@ def plot_neural_network(
     hid_df = node_df.filter(pl.col("Layer") == "Hidden")
     in_df = node_df.filter(pl.col("Layer") == "Input")
     out_df = node_df.filter(pl.col("Layer") == "Output")
+    bias_df = node_df.filter(pl.col("Layer") == "Bias")
 
     layers: list[alt.Chart] = [edge_layer]
 
@@ -1079,12 +1153,7 @@ def plot_neural_network(
             .encode(
                 x=alt.X("x:Q", axis=None, scale=x_sc),
                 y=alt.Y("y:Q", axis=None, scale=y_sc),
-                fill=alt.Fill(
-                    "Layer:N",
-                    sort=["Input", "Hidden", "Output"],
-                    scale=alt.Scale(domain=["Input", "Hidden", "Output"], range=["#E69F00", "#0284C7", "#009E73"]),
-                    legend=alt.Legend(title="Layer"),
-                ),
+                fill=fill_enc,
                 tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
             )
         )
@@ -1095,12 +1164,7 @@ def plot_neural_network(
             .encode(
                 x=alt.X("x:Q", axis=None, scale=x_sc),
                 y=alt.Y("y:Q", axis=None, scale=y_sc),
-                fill=alt.Fill(
-                    "Layer:N",
-                    sort=["Input", "Hidden", "Output"],
-                    scale=alt.Scale(domain=["Input", "Hidden", "Output"], range=["#E69F00", "#0284C7", "#009E73"]),
-                    legend=alt.Legend(title="Layer"),
-                ),
+                fill=fill_enc,
                 tooltip=[alt.Tooltip("label:N", title="Node"), alt.Tooltip("Layer:N")],
             )
         )
@@ -1127,6 +1191,16 @@ def plot_neural_network(
         layers.append(
             alt.Chart(out_df)
             .mark_text(align="left", dx=14, baseline="middle", fontSize=10.5, fontWeight="bold", clip=True)
+            .encode(
+                x=alt.X("x:Q", axis=None, scale=x_sc),
+                y=alt.Y("y:Q", axis=None, scale=y_sc),
+                text=alt.Text("label:N"),
+            )
+        )
+    if bias_df.height > 0:
+        layers.append(
+            alt.Chart(bias_df)
+            .mark_text(align="center", dy=-14, fontSize=10, fontWeight="bold", clip=True)
             .encode(
                 x=alt.X("x:Q", axis=None, scale=x_sc),
                 y=alt.Y("y:Q", axis=None, scale=y_sc),
